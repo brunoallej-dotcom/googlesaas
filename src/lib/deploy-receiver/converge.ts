@@ -16,8 +16,10 @@ import type { Clock, ReceiverDeps } from './ports';
  *    id carregado no passo 9 (não só a tag).
  *
  * Revisão do PR #82 (item 4): a convergência do web e a espera do redis (postdeploy.ts) dividem UM orçamento de 12 min contado do fim do
- * `stack deploy` (relógio monotônico), e cada consulta ao Docker nesse trecho tem prazo ≤ o que resta. Com o `stack deploy` (até 10 min) e as
- * verificações PD-xx (consultas de até 60 s), o receptor sempre responde uma linha do conjunto fechado bem dentro do job de 60 min.
+ * `stack deploy` (relógio monotônico), e cada consulta ao Docker nesse trecho tem prazo ≤ o que resta. O receptor inteiro tem pior caso
+ * calculado em `deployWorstCaseMs` (deploy.ts: soma dos prazos de cada filho, ~93 min com até 2 réplicas do Worker), menor que o
+ * `timeout-minutes` do passo "Receptor - deploy" do `deploy.yml` (100), que por sua vez cabe no do job (conferido em
+ * `tests/deploy-workflow.test.ts`): o receptor sempre responde uma linha do conjunto fechado antes de o job cortar a sessão.
  */
 
 /** Orçamento ÚNICO da fase depois do `stack deploy`: convergência do web + espera do redis. */

@@ -388,7 +388,13 @@ do diff, e um push grande pularia a entrega em silêncio. O `seals-verify` decid
     entregar-selos`).
 - Segredos só como **segredos de ambiente** (nunca de repositório), passados por `env:` no passo que os usa; nunca `${{ secrets.* }}`
   nem `${{ inputs.* }}` dentro de `run:`; sem `set -x`, sem `ssh -v`.
-- `timeout-minutes`: 60 no `deploy`, 20 no `seals-deliver`.
+- `timeout-minutes`: 220 no `deploy`, 20 no `seals-deliver`. No `deploy`, todo passo tem o próprio `timeout-minutes` e o do job cobre a
+  soma (revisão do PR #82): CI verde 3 + cabeça 3 + checkout 5 + build 30 + pacote 15 + hashes 2 + ssh 2 + upload 30 (3 GiB a
+  ≥ 1,7 MB/s) + cabeça 3 + receptor `deploy` 100 + verificação externa 5 + limpeza 2 + resumo 3 + resumo recusado 3 = 206 ⇒ 220. O
+  passo do receptor cobre o pior caso dele (`deployWorstCaseMs`, soma dos prazos de cada filho do §5.6: ~93 min com até 2 réplicas do
+  Worker, +2 min por réplica a mais): pasta 2, listagem/`gzip -t`/`manifest.json`/2 `Config` 5 cada, `docker load` 15, `stack config`
+  2, `stack deploy` 10, fase pós-deploy 12, consultas ao Docker de 60 s (21 com 2 réplicas), stdin da lista 0,5 e trabalho local 5. O
+  receptor responde sempre antes do corte do passo; `tests/deploy-workflow.test.ts` confere as contas.
 
 **Segredos por ambiente** (os valores de `homologacao` apontam para os usuários de homologação e para o laboratório Supabase):
 
@@ -669,8 +675,8 @@ inspect` e `docker info`; nada é carregado nem implantado antes do passo 9):
 11. `docker stack deploy --resolve-image never -c <stack> [-c <overlay>] <stack-name>` (`E_STACK_DEPLOY`). Sem `--prune`.
 12. **Convergência:** dentro do orçamento da fase pós-deploy (**12 min, compartilhados com a espera do redis do passo 13**, contados
     do fim do `stack deploy` pelo relógio monotônico; cada consulta ao Docker nesse trecho tem prazo ≤ o que resta, revisão do PR #82),
-    a atualização do web termina `completed` e as tarefas rodam a imagem nova. Com o `stack deploy` (até 10 min) e as consultas das
-    PD-xx (até 60 s cada), o receptor responde bem dentro do job de 60 min. Se terminar
+    a atualização do web termina `completed` e as tarefas rodam a imagem nova. O pior caso do receptor inteiro (~93 min) cabe no
+    passo dele (100 min) e no job (220 min), §5.5. Se terminar
     `rollback_*` (o `failure_action: rollback` do `stack.yml:148`), sai `E_ROLLED_BACK`; se o prazo vencer, `E_CONVERGE_TIMEOUT`.
     O receptor **nunca** faz rollback por conta própria (R6-09).
 13. **Verificações pós-deploy somente leitura** (de `VERIFICACAO-POS-DEPLOY.md` §1–2 e do EN-12). Antes delas, o receptor espera o

@@ -1,16 +1,16 @@
 import nodePath from 'node:path';
 import type { ReceiverConfig } from './args';
-import { imageTag, listBundle, loadBundle } from './bundle';
+import { GZIP_TEST_TIMEOUT_MS, imageTag, LIST_TIMEOUT_MS, listBundle, LOAD_TIMEOUT_MS, loadBundle, MEMBER_READ_TIMEOUT_MS } from './bundle';
 import { ReceiverError } from './codes';
 import { deadlineIn, POST_DEPLOY_BUDGET_MS, refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
-import { dockerRootDir, inspectService, runProgram } from './docker';
+import { dockerRootDir, inspectService, QUERY_TIMEOUT_MS, runProgram } from './docker';
 import type { DeployCommand } from './grammar';
 import { checkHostConfig, isUnderPrefix, MAX_HOST_VARS_BYTES, parseHostVarsFile, type HostConfig } from './host-vars';
 import type { ReceiverDeps } from './ports';
 import { runPostdeployChecks, TRUST_KEYS_ENV } from './postdeploy';
 import { bundleFileName, INCOMING_DIR } from './staging';
 import { bindSources, interpolatedNames, readVerifiedStack, removeStaleStackCopies, writePrivateCopies, type VerifiedStack } from './stack-files';
-import { installTrustList, receiveTrustList, writePendingTrustList } from './trust';
+import { installTrustList, receiveTrustList, TRUST_STDIN_IDLE_MS, writePendingTrustList } from './trust';
 
 /*
  * P9.3a — `deploy <sha40> <bundle-sha256> <stack-sha256> <overlay-sha256|-> <trust-sha256> <supabase-fp12>`, os passos 1 a 15 do §5.6, NA ORDEM.
@@ -22,9 +22,26 @@ const GIB = 1024 * 1024 * 1024;
 /** Passo 8: livre na raiz do Docker ≥ max(10 GiB, 2 × pacote DESCOMPACTADO, pela listagem; revisão do PR #70). */
 export const MIN_FREE_BYTES = 10 * GIB;
 export const BUNDLE_FREE_FACTOR = 2;
-const FOLDERS_CHECK_TIMEOUT_MS = 120_000;
-const STACK_CONFIG_TIMEOUT_MS = 120_000;
-const STACK_DEPLOY_TIMEOUT_MS = 10 * 60_000;
+export const FOLDERS_CHECK_TIMEOUT_MS = 120_000;
+export const STACK_CONFIG_TIMEOUT_MS = 120_000;
+export const STACK_DEPLOY_TIMEOUT_MS = 10 * 60_000;
+/** Trabalho local sem filho (sha256 do pacote de até 3 GiB, cópias privadas, lista): folga fixa no pior caso. */
+export const LOCAL_WORK_ALLOWANCE_MS = 5 * 60_000;
+
+/**
+ * Pior caso do `deploy` (revisão do PR #82, orçamento do job): a soma dos prazos de CADA filho que ele pode rodar, na ordem do §5.6, para
+ * `workerReplicas` réplicas do Worker. Consultas de 60 s: passo 7 (1), `docker info` (1), recusa do mesmo commit (2 inspect + 2 ps), as 2
+ * `docker image inspect` do passo 9, a fotografia do web (1) e as PD-xx (`service ls`, `service inspect` da stack, Worker, web, `service ps` do
+ * web + 2 por tarefa; com Worker ligado, `service ps` + 2 por réplica). Leituras do pacote: listagem, `gzip -t`, `manifest.json` e os 2
+ * `Config` do containerd. A fase depois do `stack deploy` é o orçamento único de 12 min (cada consulta nela já limitada ao que resta).
+ */
+export function deployWorstCaseMs(workerReplicas: number): number {
+  const workerTaskQueries = workerReplicas > 0 ? 1 + 2 * workerReplicas : 0;
+  const queries = 1 + 1 + 4 + 2 + 1 + (4 + 1 + 2) + workerTaskQueries;
+  const bundleReads = LIST_TIMEOUT_MS + GZIP_TEST_TIMEOUT_MS + 3 * MEMBER_READ_TIMEOUT_MS;
+  const programs = FOLDERS_CHECK_TIMEOUT_MS + bundleReads + LOAD_TIMEOUT_MS + STACK_CONFIG_TIMEOUT_MS + STACK_DEPLOY_TIMEOUT_MS;
+  return TRUST_STDIN_IDLE_MS + LOCAL_WORK_ALLOWANCE_MS + programs + queries * QUERY_TIMEOUT_MS + POST_DEPLOY_BUDGET_MS;
+}
 const SMALL_OUTPUT = 256 * 1024;
 const STACK_CONFIG_MAX_OUTPUT = 4 * 1024 * 1024;
 

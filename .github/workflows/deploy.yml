@@ -40,7 +40,12 @@ jobs:
     name: deploy (${{ inputs.ambiente }})
     if: github.event_name == 'workflow_dispatch' && inputs.acao == 'deploy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Orçamento do job (revisão do PR #82): todo passo tem `timeout-minutes`, e o do job cobre a soma com folga para a preparação do runner.
+    #   CI verde 3 + cabeça 3 + checkout 5 + build 30 + pacote 15 + hashes 2 + ssh 2 + upload 30 (3 GiB a ≥ 1,7 MB/s) + cabeça 3
+    #   + receptor deploy 100 (pior caso do receptor: `deployWorstCaseMs` em src/lib/deploy-receiver/deploy.ts, ~93 min com até 2 réplicas
+    #   do Worker) + verificação externa 5 (prazo próprio de 2 min) + limpeza 2 + resumo 3 + resumo recusado 3 = 206 ⇒ 220.
+    # O receptor sempre responde antes do corte do passo dele, e os passos `if: always()` (limpeza, resumo) ainda cabem no job.
+    timeout-minutes: 220
     environment: ${{ inputs.ambiente }}
     # As permissões do job SUBSTITUEM as do workflow: `actions: read` lista as execuções do ci.yml no SHA exato (passo 1).
     permissions:
@@ -58,6 +63,7 @@ jobs:
       GMN_SHA: ${{ github.sha }}
     steps:
       - name: CI verde no SHA exato (ci.yml por push)
+        timeout-minutes: 3
         id: ci
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,6 +83,7 @@ jobs:
           echo "CI verde no SHA (ci.yml, push): success"
 
       - name: Commit ainda é a cabeça da main (NOT_MAIN_HEAD, antes do checkout e do build)
+        timeout-minutes: 3
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,6 +98,7 @@ jobs:
           echo "o commit ainda é a cabeça da main"
 
       - name: Checkout do SHA (sem credencial persistida)
+        timeout-minutes: 5
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,6 +106,7 @@ jobs:
           persist-credentials: false
 
       - name: Build das imagens web e worker (tag ambiente-sha40)
+        timeout-minutes: 30
         id: build
         env:
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.GMN_BUILD_SUPABASE_URL }}
@@ -105,14 +114,17 @@ jobs:
         run: bash deploy/ci/build-images.sh
 
       - name: Pacote (docker save e gzip -n em RUNNER_TEMP, nunca artefato)
+        timeout-minutes: 15
         id: bundle
         run: bash deploy/ci/bundle.sh
 
       - name: Hashes declarados (stack, sobreposição e lista de confiança)
+        timeout-minutes: 2
         id: hashes
         run: bash deploy/ci/declared-hashes.sh
 
       - name: Chave SSH, known_hosts e configuração privada do ssh (só depois do build)
+        timeout-minutes: 2
         id: ssh
         env:
           GMN_DEPLOY_SSH_KEY: ${{ secrets.GMN_DEPLOY_SSH_KEY }}
@@ -122,6 +134,7 @@ jobs:
         run: bash deploy/ci/ssh-setup.sh deploy
 
       - name: Receptor - upload (pacote no stdin)
+        timeout-minutes: 30
         id: upload
         env:
           GMN_BUNDLE_SHA256: ${{ steps.bundle.outputs.sha256 }}
@@ -129,6 +142,7 @@ jobs:
         run: bash deploy/ci/receiver-call.sh upload
 
       - name: Commit ainda é a cabeça da main (NOT_MAIN_HEAD, imediatamente antes do deploy)
+        timeout-minutes: 3
         id: head2
         env:
           GH_TOKEN: ${{ github.token }}
@@ -143,6 +157,7 @@ jobs:
           echo "o commit ainda é a cabeça da main"
 
       - name: Receptor - deploy (lista de confiança no stdin)
+        timeout-minutes: 100
         id: deploy
         env:
           GMN_BUILD_SUPABASE_URL: ${{ secrets.GMN_BUILD_SUPABASE_URL }}
@@ -153,16 +168,19 @@ jobs:
         run: bash deploy/ci/receiver-call.sh deploy
 
       - name: Verificação externa somente leitura (EX-01 a EX-03)
+        timeout-minutes: 5
         id: external
         env:
           GMN_PUBLIC_HOST: ${{ secrets.GMN_PUBLIC_HOST }}
         run: bash deploy/ci/external-check.sh
 
       - name: Limpeza da chave, do pacote e da saída do Docker
+        timeout-minutes: 2
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/gmn-ssh" "$RUNNER_TEMP/gmn-bundle" "$RUNNER_TEMP/gmn-build"
 
       - name: Resumo do job
+        timeout-minutes: 3
         if: always() && steps.checkout.outcome == 'success'
         env:
           GMN_O_CI: ${{ steps.ci.outcome }}
@@ -196,6 +214,7 @@ jobs:
         run: bash deploy/ci/summary.sh
 
       - name: Resumo do job (recusado antes do checkout)
+        timeout-minutes: 3
         if: always() && steps.checkout.outcome != 'success'
         env:
           GMN_E_CI: ${{ steps.ci.outputs.code }}
