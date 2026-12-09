@@ -806,6 +806,8 @@ registro no livro em `p1-livro-de-manifestos.md` §2.1. Nenhum passo daqui é do
 
 ### 8.2 Primeira entrega em homologação (G2, P9-O06)
 
+Se o ensaio W5.3 rodar antes da G2, os passos 1 a 5 dele já são a primeira entrega (§8.5, passo 5); os passos 6 a 9 (P9-O06) continuam na G2.
+
 1. **Lista de confiança:** PR com a chave de ensaio (`ensaio-…`, só ids com esse prefixo em homologação) em
    `link-audit-seals/homologacao/trust-keys.txt`, sozinho (lista e manifestos do mesmo ambiente nunca no mesmo PR); merge; deploy de
    homologação (§2). Confira no resumo do deploy que a lista instalada tem o sha256 do arquivo do commit.
@@ -902,8 +904,8 @@ sudo tail -n 20 "/var/log/gmn-receivers/${AMB}-seals.log"
   novo (`WRITTEN`). Se os bytes forem outros, siga o `E_EXISTS_DIFFERENT`. O temporário que sobrou (fora do padrão `seal-NNNN.json`; o
   verificador o ignora) só sai com a sua decisão registrada, movido para uma pasta de evidências.
 - **`E_EXISTS_DIFFERENT`:** o host já tem, no mesmo caminho, um arquivo com **outros** bytes (RC-04). O canal nunca sobrescreve nem apaga.
-  Não dispare de novo (recusaria igual). Descubra a origem: entrega manual da W5.3 em homologação (desvio D-01), dois custodiantes com o
-  mesmo `seq` (spec §7) ou escrita por fora do canal (DC-19). Compare o sha256 do host com o do livro e o do resumo. Em homologação, com a
+  Não dispare de novo (recusaria igual). Descubra a origem: o arquivo de teste do §8.2 passo 7 (só em homologação), dois custodiantes com o
+  mesmo `seq` (spec §7) ou escrita por fora do canal (DC-19; inclui uma cópia manual na homologação, que deixou de ser prevista com a P9.5: o desvio D-01 da W5.3 não se aplica). Compare o sha256 do host com o do livro e o do resumo. Em homologação, com a
   sua decisão registrada, o arquivo do host pode ser movido para uma pasta de evidências e a entrega repetida. Em **produção**, é incidente
   com a sua decisão registrada antes de qualquer ação; nunca se "corrige" o servidor à mão (`p1-livro-de-manifestos.md` §5).
 - **`E_POSTWRITE_VERIFY`:** o arquivo foi gravado, mas a releitura não autentica. Ele fica; confira o disco e a cadeia do host contra o livro
@@ -920,3 +922,93 @@ sudo tail -n 20 "/var/log/gmn-receivers/${AMB}-seals.log"
   grupo e modos de volta; depois, dispare a entrega. **Nunca** copie um manifesto avulso à mão para "destravar" (isso é exatamente o que o
   canal impede, D15.5); sem um conjunto completo conferido, é incidente com a sua decisão registrada.
 - **Chave de manifestos sob suspeita:** corte o acesso (§5, com `gmn-hml-seals` / `gmn-seals`) e troque o par (§4).
+
+### 8.5 Execução na pilha de homologação (ensaio W5.3: S-01 e S-02)
+
+Achados de 09/12/2026, ao preparar o ensaio W5.3 (roteiro em `docs/phase6-auditoria-link/p1-relatorio-ensaio-modelo.md`). O host não
+tem clone do repositório nem Node no `PATH`, as imagens não levam `scripts/` e o web monta a pasta de evidências **só para leitura**
+(`stack.yml`, bind `/data/evidence` com `read_only: true`). Por isso a pasta da auditoria nasce no host, antes do `ENROLL`, e a coleta
+simulada roda com a imagem do Worker do commit implantado. Tudo como root, **só na VPS de homologação** (`/srv/gmn-hml/`); nunca em
+produção, onde a coleta simulada é recusada.
+
+Ordem: (1) gerar `<AUD>` → (2) criar a pasta da auditoria no host → (3) `ENROLL` no web autenticado (S-01) → (4) coleta simulada na
+mesma pasta (S-02) → `export`, conferência e `sign` na estação (S-03 a S-10) → entrega pelo canal (S-11, §8.2 passos 1 a 5).
+
+**1. `<AUD>`.** Gerado numa máquina qualquer, como no runbook do custodiante §6.1 (o canal só aceita `aud-<16 hex>`; outro formato
+recusa `SEALS_UNEXPECTED_PATH` no PR do manifesto):
+
+```bash
+echo "aud-$(openssl rand -hex 8)"
+```
+
+**2. Pasta da auditoria, antes do `ENROLL`.** `POST /api/link-audit/decisions/<AUD>/ledger` com `{"action":"ENROLL"}` responde
+`AUDIT_NOT_FOUND` se `/data/evidence/<AUD>` não existe ou não se lê: o `ledgerAction` de `src/lib/link-audit-decisions/service.ts`
+consulta a integridade das evidências antes de inscrever, e o leitor devolve "não encontrada" sem a pasta. O web não consegue criá-la
+(bind só leitura). Uma pasta **vazia** basta: o leitor a aceita como `INCOMPLETE` (`verifyAudit`, `src/lib/link-audit-evidence/store.ts`).
+Pasta que já existe é recusada: gere outro id.
+
+```bash
+( set -eu
+  AUD='<AUD>'; D="/srv/gmn-hml/evidence/$AUD"
+  printf '%s\n' "$AUD" | grep -Eqx 'aud-[0-9a-f]{16}' || { echo "PARE: id fora do padrão aud-<16 hex>" >&2; exit 1; }
+  if [ -e "$D" ] || [ -L "$D" ]; then echo "PARE: $D já existe; gere outro id" >&2; exit 1; fi
+  mkdir -m 0700 "$D"                              # sem -p: falha se alguém criou o nome no meio tempo
+  chown 10001:10001 "$D"                          # o uid do web (lê) e do contêiner da coleta (grava)
+  stat -c '%u:%g %a %n' "$D"                      # esperado: 10001:10001 700
+)
+```
+
+**3. `ENROLL` (S-01).** Na interface autenticada (botão "Inscrever esta auditoria no livro" do painel do livro) ou pela sessão de um
+operador, `POST /api/link-audit/decisions/<AUD>/ledger` com `{"action":"ENROLL"}`. Esperado: auditoria inscrita e vazia. Anote a
+resposta no S-01.
+
+**4. Coleta simulada (S-02), com a imagem do Worker do commit implantado.** `<SHA40>` é o commit implantado em homologação, e o script
+vem do **mesmo** commit. Na estação, com o clone, anote o hash do script; leve o arquivo ao host pelo seu acesso administrativo (nunca
+pelos usuários do CI):
+
+```bash
+git -C <CLONE_LIMPO> show <SHA40>:scripts/link-audit-collect.ts | sha256sum          # anotar: <SHA256_DO_SCRIPT>
+git -C <CLONE_LIMPO> show <SHA40>:scripts/link-audit-collect.ts > <PASTA_FORA_DO_REPO>/link-audit-collect.ts
+```
+
+No host, confira o commit implantado e a imagem, monte a pasta temporária do kit, rode e apague:
+
+```bash
+docker service inspect gmn-hml_gmn-web --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'   # gmn-web:homologacao-<SHA40>
+docker image inspect gmn-worker:homologacao-<SHA40> --format '{{.Id}}'                         # existe (carregada pelo deploy)
+( set -eu
+  install -d -m 0700 -o root -g root /root/kit-coleta                    # pasta privada temporária no host
+  install -d -m 0755 -o root -g root /root/kit-coleta/scripts            # o bind mantém dono e modo: o uid 10001 precisa ler
+  install -m 0444 -o root -g root <ARQUIVO_RECEBIDO> /root/kit-coleta/scripts/link-audit-collect.ts
+  sha256sum /root/kit-coleta/scripts/link-audit-collect.ts               # = <SHA256_DO_SCRIPT>; diferente: PARE
+)
+docker run --rm --pull never --network none --read-only --tmpfs /tmp --cap-drop ALL -u 10001:10001 -e HOME=/tmp \
+  -e GMN_LINK_AUDIT_HOMOLOGATION=1 \
+  -v /root/kit-coleta/scripts:/app/scripts:ro -v /srv/gmn-hml/evidence:/evidence \
+  --entrypoint node gmn-worker:homologacao-<SHA40> --import tsx scripts/link-audit-collect.ts \
+  --simulated --audit <AUD> --operator <E-MAIL_DO_OPERADOR> --evidence-dir /evidence --json
+echo "saída: $?"                                                         # esperado: 0
+ls -ln /srv/gmn-hml/evidence/<AUD>/
+rm -rf -- /root/kit-coleta
+```
+
+Esperado (observado pelo manager num build do alvo `worker` a partir de um clone limpo, sem rede): saída `0`; o `--json` é **um**
+objeto com `source.provider: "SIMULATED"` e `source.simulated: true` (anote `source.capture.sha256` em canal separado, como no S-02); na
+pasta, `audit-mode.json`, `c0001.capture.json` e `c0001.report-r0001.json`, todos `-r--r--r--` de `10001 10001`. O coletor aceita a
+pasta vazia criada no passo 2 (só a cria se faltar). Controle negativo recomendado, antes: o mesmo `docker run` sem
+`-e GMN_LINK_AUDIT_HOMOLOGATION=1` sai `3` e não grava nada.
+
+Por que assim:
+
+- **Mesmo código do implantado:** a imagem `gmn-worker:homologacao-<SHA40>` leva o `src/`, o `node_modules` (com o `tsx`) e o Node do
+  commit implantado; só o script, que a imagem não tem, entra montado `:ro`, do mesmo commit e conferido pelo `sha256sum`. Todo deploy
+  carrega as duas imagens no host com essa tag (pacote do receptor), mesmo com o Worker em 0 réplicas na homologação.
+- **Grava como o web:** `-u 10001:10001`, o uid que o web usa para ler `/data/evidence`; nada de `chown` depois.
+- **Sem rede:** `--network none` (e `--pull never`: nada é baixado se a tag faltar); a coleta simulada não cria provedor real.
+- **Nada instalado no host:** nem Node nem clone; a pasta do kit sai no fim. Raiz do contêiner só leitura, `/tmp` em `tmpfs`.
+- **Sem segredos:** `--entrypoint node` passa ao largo do `docker-entrypoint.sh` (que carrega os segredos do Swarm) e um `docker run`
+  não recebe nenhum secret da stack. A trava `GMN_LINK_AUDIT_HOMOLOGATION=1` existe só no ambiente deste comando.
+
+**5. Entrega (S-08 e S-11).** Pelo canal, nunca à mão: com a P9.5 na `main`, o desvio D-01 (entrega manual) não se aplica (spec
+`docs/specs/ci-deploy-and-seal-delivery.md` §10.2, item 3). A lista com a chave `ensaio-…` segue o §8.2 passo 1 (S-08), e o manifesto,
+os passos 2 a 5 (S-11). Os passos 6 a 9 (P9-O06) ficam para a G2.
