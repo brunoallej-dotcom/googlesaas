@@ -659,12 +659,11 @@ inspect` e `docker info`; nada é carregado nem implantado antes do passo 9):
    e `["gmn-worker:<amb>-<sha40>"]`, senão `E_BUNDLE_TAGS`. Depois, `docker load -i` (`E_DOCKER_LOAD`) e conferência de que os ids
    carregados são os do manifesto. **Redeploy do mesmo commit** (achado de 27/11/2026; revisão do PR #82): o build não é
    reprodutível, então o mesmo commit traz outra imagem sob a mesma tag `<amb>-<sha40>`, e o `stack deploy --resolve-image never` não
-   mudaria nada. Depois do `manifest.json` e **antes do `docker load`** (nenhuma tag local muda), se o web ou o Worker já existe com a
-   tag nova e alguma tarefa com `CurrentState` Running nessa ref, com contêiner, roda uma imagem que **não** é a do pacote (clássico:
-   id = digest do `Config` do `manifest.json`; containerd: o id tem de ser um blob do pacote que não é camada nem `Config`), sai
-   `E_SAME_COMMIT_REDEPLOY` sem carregar nem implantar (nada de `docker load`, `stack config`, `stack deploy` ou lista pendente).
-   Tarefa em transição, sem contêiner ou em outra ref não conta; imagem do pacote: segue normalmente. A recusa é conservadora: vale
-   mesmo que o arquivo de variáveis do host tenha mudado a especificação. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança.
+   mudaria nada. A recusa é **pela tag e incondicional**: logo depois do passo 8 e **antes de qualquer etapa do passo 9** (nem
+   `gzip -t`, nem `docker load`, nenhuma tag local muda), se o serviço `<stack>_gmn-web` ou `<stack>_gmn-worker` existe e alguma
+   tarefa dele com `CurrentState` Running roda a tag nova (`gmn-web:<amb>-<sha40>` ou `gmn-worker:<amb>-<sha40>`, com ou sem
+   `@sha256:`), sai `E_SAME_COMMIT_REDEPLOY`, sem comparar ids de imagem e sem carregar nem implantar (nada de `stack config`,
+   `stack deploy` ou lista pendente). Tarefa em transição (`Preparing`, `Starting`…) ou em outra tag não conta. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança.
 10. `docker stack config` com o ambiente do arquivo do host, mais `GMN_IMAGE_TAG=<amb>-<sha40>` e a lista (`E_STACK_CONFIG`; a
     saída vai só ao log local).
 11. `docker stack deploy --resolve-image never -c <stack> [-c <overlay>] <stack-name>` (`E_STACK_DEPLOY`). Sem `--prune`.
@@ -1017,7 +1016,7 @@ fecho ou o **nome** de uma variável. Nunca conteúdo de arquivo, caminho real, 
 | 64 | `E_POSTDEPLOY_CHECK <PD-xx>` | deploy | verificação pós-deploy falhou |
 | 65 | `E_DATA_PREFIX` | deploy | pasta de homologação fora do prefixo |
 | 66 | `E_TRUST_LIST_TRANSITION` | deploy | lista nova não é transição válida a partir da instalada |
-| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | o web ou o Worker já roda a mesma tag com uma imagem que não é a do pacote (redeploy do mesmo commit); decidido antes do `docker load`, nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
+| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | o web ou o Worker já tem tarefa Running na tag `<amb>-<sha40>` do commit (redeploy do mesmo commit): recusa pela tag, incondicional, sem comparar ids, antes do passo 9; nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
 
 O `ssh` sai com 255 quando não conecta. O job registra `SSH_CONNECT_FAILED`, e o host fica mascarado por ser segredo.
 
@@ -1319,7 +1318,8 @@ relatório indicado.
   entrega. Se alguém usar `active → retired` sem hash, as cadeias de R deixam de autenticar até a fixação. Nos dois casos a
   falha é fechada e transitória.
 - **CI do commit ainda rodando ou vermelho:** `CI_PENDING` / `CI_NOT_GREEN`; nada é construído.
-- **Deploy do mesmo commit duas vezes:** `docker load` re-etiqueta a mesma imagem, a stack não muda, converge na hora.
+- **Deploy do mesmo commit duas vezes:** `E_SAME_COMMIT_REDEPLOY` antes do passo 9 (revisão do PR #82): o build não é reprodutível e
+  o Swarm não atualizaria a especificação idêntica. Nada é carregado nem implantado; o redeploy precisa de um commit novo na `main`.
 - **Deploy com o Worker ligado em produção:** a atualização do Worker segue o `stop-first` com até 30 min de encerramento gracioso
   (`stack.yml:212`, `:239-242`). O runbook manda fazer o deploy com a fila vazia. O receptor só confere o desvio de réplicas.
 - **Swarm volta sozinho** (`failure_action: rollback`): `E_ROLLED_BACK`, lista não instalada, serviço na especificação anterior.
