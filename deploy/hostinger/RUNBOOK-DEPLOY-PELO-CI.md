@@ -60,6 +60,7 @@ por execução (spec §5.9), que vai para o `RELATORIO-DE-IMPLANTACAO.md`. Os c�
 | `SSH_CONNECT_FAILED AUTH` / `OTHER` | 8 e 9 | chave pública ausente no host, `sshd`, porta ou rede (Q-2, aceita em 23/11/2026: porta aberta aos runners, só chave, `fail2ban`) |
 | `BUNDLE_MISSING` / `BUNDLE_CHANGED` / `TRUST_LIST_CHANGED` | 8 e 9 | o arquivo mudou entre passos do job: investigar o runner; disparar de novo |
 | `E_…` (ex.: `E_STACK_FILE_MISMATCH`) | 8 e 9 | código do receptor, só do conjunto fechado da spec §5.8 e remontado pelo job; `E_STACK_FILE_MISMATCH` = instalar a stack do commit (H-08) |
+| `E_SAME_COMMIT_REDEPLOY` | 9 | redeploy do mesmo commit: a especificação do web ou do Worker já usa a tag `<ambiente>-<SHA40>` deste commit, ou uma tarefa dele que ainda não terminou (rodando, subindo ou mandada parar mas de pé) roda essa tag. A recusa é incondicional (não compara imagens), vem depois de conferir o pacote (hash, listagem, espaço) e antes do `gzip -t`, da leitura de membros e do `docker load` (nenhuma tag muda); o serviço segue como estava. Tag já em uso ou em transição = commit novo obrigatório. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. Faça o commit novo e dispare o deploy dele |
 | `RECEIVER_UNKNOWN_ERROR EXIT_<n>` / `RECEIVER_BAD_OUTPUT` | 8 e 9 | o receptor respondeu fora do conjunto fechado (código, saída numérica ou detalhe desconhecido): o job não repete nada; ler o log local do receptor no host |
 | `TRUST_LIST_INSTALLED_MISMATCH` | 9 | a lista instalada não é a enviada: incidente; conferir o log do receptor |
 | `EX_CHECK_FAILED EX-0n` / `EX_CONFIG_INVALID` | 10 | `EX-01` `/login` ≠ 200, `EX-02`/`EX-03` ≠ 401: o serviço já foi atualizado; decidir pelo §6 |
@@ -664,14 +665,28 @@ Aprove em *Actions → a execução → Review deployments → homologacao*. O j
 imagens com a tag `homologacao-<SHA40>`, envia o pacote (`upload`), confere a cabeça da `main` de novo, chama o `deploy` (o receptor
 roda as verificações PD-01 a PD-08) e faz a verificação externa (EX-01 a EX-03). Copie a linha do resumo para o relatório.
 
-**Redeploy e primeiro deploy (achados de 27/11/2026):**
+**Redeploy e primeiro deploy (achados de 27/11/2026, corrigidos no receptor):**
 
-- **Redeploy do mesmo commit não converge** (`E_CONVERGE_TIMEOUT` depois de 10 minutos): o build das imagens não é reprodutível, a tag
-  `<ambiente>-<SHA40>` é a mesma, o Swarm não atualiza um serviço com especificação idêntica e o receptor espera a tarefa rodando a imagem
-  que acabou de carregar. Para implantar de novo, use um commit novo na `main`. O serviço continua com a imagem anterior, sem estrago.
-- **No primeiro deploy, a PD-02 pode recusar por corrida:** o receptor espera a convergência só do web e confere o redis logo em seguida;
-  um redis recém-criado (ou com a especificação trocada) pode ainda não estar saudável. A stack fica de pé; confira com
-  `docker service ls --filter name=gmn-hml_` e implante de novo num commit novo.
+- **Redeploy do mesmo commit** sai com `E_SAME_COMMIT_REDEPLOY` (saída 67) depois de o receptor conferir o hash do pacote, listar o
+  tar e conferir o espaço (passo 8), e antes do `gzip -t`, da leitura de membros e do `docker load` (nenhuma tag local muda). A recusa
+  é incondicional e não compara imagens: basta a especificação do web ou do Worker já usar a tag `<ambiente>-<SHA40>` deste commit, ou
+  uma tarefa dele que ainda não terminou (rodando, subindo, ou mandada parar mas ainda de pé) rodar essa tag. O build das imagens não é
+  reprodutível e o Swarm não atualiza um serviço com especificação idêntica. Nada é carregado nem implantado e o serviço continua como
+  estava. Tag já em uso ou em transição = commit novo obrigatório. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. (Antes da correção, o mesmo caso esperava 10 minutos
+  e saía `E_CONVERGE_TIMEOUT`.)
+- **No primeiro deploy (ou com a especificação do redis trocada)**, o receptor espera o redis ficar 1/1 antes das verificações PD-01 a
+  PD-08. A convergência do web e essa espera dividem **um** orçamento de 12 minutos, contado do fim do `stack deploy`. Só se ele vencer
+  sai `E_POSTDEPLOY_CHECK PD-02` (ou `E_CONVERGE_TIMEOUT`, se o web não convergiu); então confira com `docker service ls --filter
+  name=gmn-hml_` e os logs do redis.
+- Estas correções só valem no host depois de reinstalar o receptor de deploy pelo H-04 (artefato com o hash novo de
+  `deploy/hostinger/receivers.sha256`); com o receptor antigo, os dois comportamentos antigos continuam.
+- **Réplicas do Worker:** em produção, `GMN_WORKER_REPLICAS` vai de 0 a 4 (`MAX_WORKER_REPLICAS`); acima disso o receptor recusa com
+  `E_HOST_CONFIG GMN_WORKER_REPLICAS`. O tempo do passo do receptor no `deploy.yml` é dimensionado por esse teto.
+- **Medir o `docker load` (próximo deploy de homologação):** os prazos do receptor (5 min por leitura do pacote, 15 min de `docker
+  load`, 30 s de stdin por intervalo sem dados) e o `timeout-minutes` do job são um orçamento **estimado**. No próximo deploy de
+  homologação, com o cache de imagens frio (sem as camadas da imagem anterior), anote a duração real do `docker load` e o tamanho do
+  pacote, e registre os dois no `NOTES.md`. No log local do receptor cada linha tem a hora (`t`) e cada programa grava uma linha
+  `program` ao terminar: a duração do `docker load` é a diferença entre a linha `program` dele e a linha anterior.
 
 **P9-H06** (registrar no relatório do ensaio W5.3, junto do P9-H07):
 

@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { isYamlMap, parseYamlSubset, YamlSubsetError, type YamlMap, type YamlValue } from './helpers/yaml-subset';
+import { deployWorstCaseMs } from '../src/lib/deploy-receiver/deploy';
+import { MAX_WORKER_REPLICAS } from '../src/lib/deploy-receiver/host-vars';
 
 /*
  * P9.4 e P9.5: teste ESTÁTICO do workflow de deploy pelo CI (.github/workflows/deploy.yml; spec docs/specs/ci-deploy-and-seal-delivery.md
@@ -127,9 +129,24 @@ test('P9-W02 deploy só por dispatch na main, com acao = deploy, no ambiente da 
   assert.ok(!/\|\|/.test(condition), 'condição só com &&');
   assert.equal(deployJob.environment, '${{ inputs.ambiente }}');
   assert.equal(deployJob['runs-on'], 'ubuntu-latest');
-  assert.equal(deployJob['timeout-minutes'], 60, 'spec §5.5: 60 min no deploy');
+  assert.equal(deployJob['timeout-minutes'], 218, 'spec §5.5: 218 min no deploy (soma dos passos + 10, revisão do PR #82)');
   assert.deepEqual(deployJob.env, { GMN_AMB: '${{ inputs.ambiente }}', GMN_SHA: '${{ github.sha }}' }, 'o env do job não leva segredo');
   assert.equal(workflow.env, undefined, 'sem env no topo');
+});
+
+test('revisão do PR #82 (orçamento estimado do job): todo passo do deploy tem timeout-minutes; o passo do receptor = pior caso calculado com MAX_WORKER_REPLICAS + 5 min, arredondado para cima; o job = soma dos passos + 10; a verificação externa cobre o prazo dela', () => {
+  const minutes = (step: YamlMap): number => {
+    const value = step['timeout-minutes'];
+    assert.equal(typeof value, 'number', `${String(step.name)}: timeout-minutes`);
+    return value as number;
+  };
+  const RECEIVER_MARGIN_MINUTES = 5;
+  const JOB_MARGIN_MINUTES = 10;
+  const receiver = minutes(stepById('deploy'));
+  assert.equal(receiver, Math.ceil(deployWorstCaseMs(MAX_WORKER_REPLICAS) / 60_000 + RECEIVER_MARGIN_MINUTES), 'passo do receptor');
+  const total = steps.reduce((sum, step) => sum + minutes(step), 0);
+  assert.equal(deployJob['timeout-minutes'], total + JOB_MARGIN_MINUTES, 'job = soma dos passos + 10');
+  assert.ok(minutes(stepById('external')) >= 3, 'a verificação externa tem prazo próprio de 2 min');
 });
 
 test('P9-W02 (P9.5) seals-verify sem ambiente nem segredo, só na main, no push ou no dispatch com acao = entregar-selos; seals-deliver na main, depois do seals-verify verde, no ambiente da matriz, e a matriz só com os nomes do conjunto fechado', () => {

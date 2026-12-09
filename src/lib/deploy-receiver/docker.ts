@@ -42,11 +42,20 @@ export async function runProgram(call: ProgramCall, deps: Pick<ReceiverDeps, 'ru
   return result;
 }
 
+/** Prazo de uma consulta: fixo, ou calculado na hora de CADA consulta (o que resta do orçamento da fase, revisão do PR #82). */
+export type QueryTimeout = number | (() => number);
+/** Nunca 0: para o `execFile` do adaptador, `timeout: 0` quer dizer SEM prazo. */
+const MIN_QUERY_TIMEOUT_MS = 1;
+const resolveTimeout = (timeout: QueryTimeout): number => Math.max(MIN_QUERY_TIMEOUT_MS, Math.floor(typeof timeout === 'function' ? timeout() : timeout));
+
 const succeeded = (result: RunResult): boolean => result.exitCode === 0 && !result.timedOut && !result.overflow;
 
-/** Uma consulta somente leitura ao Docker; saída ≠ 0 ⇒ `ReceiverError(code)`. Devolve o stdout. */
-export async function dockerQuery(args: readonly string[], label: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<string> {
-  const result = await runProgram({ program: 'docker', args, env: { PATH: deps.childPath }, timeoutMs: QUERY_TIMEOUT_MS, maxOutputBytes: QUERY_MAX_OUTPUT, logStdout: false, label }, deps);
+/**
+ * Uma consulta somente leitura ao Docker; saída ≠ 0 ⇒ `ReceiverError(code)`. Devolve o stdout. `timeout` (padrão 60 s) é limitado pelo
+ * chamador ao que resta do orçamento da fase (revisão do PR #82).
+ */
+export async function dockerQuery(args: readonly string[], label: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>, timeout: QueryTimeout = QUERY_TIMEOUT_MS): Promise<string> {
+  const result = await runProgram({ program: 'docker', args, env: { PATH: deps.childPath }, timeoutMs: resolveTimeout(timeout), maxOutputBytes: QUERY_MAX_OUTPUT, logStdout: false, label }, deps);
   if (!succeeded(result)) throw new ReceiverError(code, null, `${label} failed`);
   return text(result.stdout);
 }
@@ -93,9 +102,9 @@ const ServiceArraySchema = z.array(ServiceSchema);
 const NO_SUCH_SERVICE = /no such service/i;
 
 /** `docker service inspect <nome>`: o serviço, ou `null` se ele não existe. Outra falha ⇒ `ReceiverError(code)`. */
-export async function inspectService(name: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<ServiceInfo | null> {
+export async function inspectService(name: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>, timeout: QueryTimeout = QUERY_TIMEOUT_MS): Promise<ServiceInfo | null> {
   const label = `docker service inspect ${name}`;
-  const result = await runProgram({ program: 'docker', args: ['service', 'inspect', name], env: { PATH: deps.childPath }, timeoutMs: QUERY_TIMEOUT_MS, maxOutputBytes: QUERY_MAX_OUTPUT, logStdout: false, label }, deps);
+  const result = await runProgram({ program: 'docker', args: ['service', 'inspect', name], env: { PATH: deps.childPath }, timeoutMs: resolveTimeout(timeout), maxOutputBytes: QUERY_MAX_OUTPUT, logStdout: false, label }, deps);
   if (result.exitCode !== 0 && !result.timedOut && !result.overflow && NO_SUCH_SERVICE.test(text(result.stderr))) return null;
   if (!succeeded(result)) throw new ReceiverError(code, null, `${label} failed`);
   const raw = text(result.stdout);
@@ -112,8 +121,17 @@ const CONTAINER_ID = /^[0-9a-f]{64}$/;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 /** As tarefas com `desired-state=running` de um serviço (`docker service ps`). */
-export async function runningTasks(serviceName: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<RunningTask[]> {
-  const raw = await dockerQuery(['service', 'ps', '--no-trunc', '--filter', 'desired-state=running', '--format', '{{json .}}', serviceName], `docker service ps ${serviceName}`, code, deps);
+export async function runningTasks(serviceName: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>, timeout: QueryTimeout = QUERY_TIMEOUT_MS): Promise<RunningTask[]> {
+  const raw = await dockerQuery(['service', 'ps', '--no-trunc', '--filter', 'desired-state=running', '--format', '{{json .}}', serviceName], `docker service ps ${serviceName}`, code, deps, timeout);
+  return parseJsonLines(raw, TaskLineSchema, code, 'docker service ps');
+}
+
+/**
+ * TODAS as tarefas de um serviço (`docker service ps` SEM filtro de desired-state; revisão do PR #82, rodada 4): inclusive as que o Swarm
+ * já mandou parar mas ainda estão de pé (DesiredState Shutdown, CurrentState Running) e as em transição.
+ */
+export async function allTasks(serviceName: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<RunningTask[]> {
+  const raw = await dockerQuery(['service', 'ps', '--no-trunc', '--format', '{{json .}}', serviceName], `docker service ps (all) ${serviceName}`, code, deps);
   return parseJsonLines(raw, TaskLineSchema, code, 'docker service ps');
 }
 
@@ -121,10 +139,10 @@ export async function runningTasks(serviceName: string, code: ReceiverCode, deps
  * A identidade EFETIVA da imagem de uma tarefa (revisão do PR #70): o id da imagem do contêiner dela (`docker inspect` da tarefa ⇒ id do
  * contêiner ⇒ `docker inspect` do contêiner ⇒ `.Image`), não só a tag. `null` se a tarefa ainda não tem contêiner.
  */
-export async function taskImageId(taskId: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<string | null> {
-  const container = parseJsonWith((await dockerQuery(['inspect', '--type', 'task', '--format', '{{json .Status.ContainerStatus.ContainerID}}', taskId], `docker inspect task ${taskId}`, code, deps)).trim(), z.string(), code, 'docker inspect task');
+export async function taskImageId(taskId: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>, timeout: QueryTimeout = QUERY_TIMEOUT_MS): Promise<string | null> {
+  const container = parseJsonWith((await dockerQuery(['inspect', '--type', 'task', '--format', '{{json .Status.ContainerStatus.ContainerID}}', taskId], `docker inspect task ${taskId}`, code, deps, timeout)).trim(), z.string(), code, 'docker inspect task');
   if (!CONTAINER_ID.test(container)) return null;
-  const image = parseJsonWith((await dockerQuery(['inspect', '--type', 'container', '--format', '{{json .Image}}', container], 'docker inspect container', code, deps)).trim(), z.string(), code, 'docker inspect container');
+  const image = parseJsonWith((await dockerQuery(['inspect', '--type', 'container', '--format', '{{json .Image}}', container], 'docker inspect container', code, deps, timeout)).trim(), z.string(), code, 'docker inspect container');
   return IMAGE_ID.test(image) ? image : null;
 }
 

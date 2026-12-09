@@ -1,9 +1,9 @@
 import { ReceiverError } from './codes';
-import { inspectService, runningTasks, taskImageId, type ServiceInfo } from './docker';
-import type { ReceiverDeps } from './ports';
+import { allTasks, inspectService, QUERY_TIMEOUT_MS, runningTasks, taskImageId, type RunningTask, type ServiceInfo } from './docker';
+import type { Clock, ReceiverDeps } from './ports';
 
 /*
- * P9.3a — passo 12 do `deploy` (spec §5.6): por até 10 min, a atualização do web termina `completed` e as tarefas rodam a imagem nova. Se ela
+ * P9.3a — passo 12 do `deploy` (spec §5.6): dentro do orçamento da fase pós-deploy, a atualização do web termina `completed` e as tarefas rodam a imagem nova. Se ela
  * terminar `rollback_*` (o `failure_action: rollback` do `stack.yml`), `E_ROLLED_BACK`; se o prazo vencer, `E_CONVERGE_TIMEOUT`. O receptor NUNCA
  * faz rollback por conta própria (R6-09).
  *
@@ -14,10 +14,30 @@ import type { ReceiverDeps } from './ports';
  *    esperar, valem as tarefas;
  *  - "as tarefas rodam a imagem nova" é conferido pela identidade EFETIVA: o id da imagem do contêiner de cada tarefa em execução tem de ser o
  *    id carregado no passo 9 (não só a tag).
+ *
+ * Revisão do PR #82 (item 4): a convergência do web e a espera do redis (postdeploy.ts) dividem UM orçamento de 12 min contado do fim do
+ * `stack deploy` (relógio monotônico), e cada consulta ao Docker nesse trecho tem prazo ≤ o que resta. O pior caso ESTIMADO do receptor
+ * inteiro é `deployWorstCaseMs` (deploy.ts: soma dos prazos de cada filho; 96,5 min com `MAX_WORKER_REPLICAS` = 4), e o passo "Receptor -
+ * deploy" do `deploy.yml` tem esse valor + 5 min, arredondado para cima (conferido em `tests/deploy-workflow.test.ts`). Os prazos dos filhos
+ * são estimativas, não medições (runbook §2: medir o docker load com cache frio).
  */
 
-export const CONVERGE_TIMEOUT_MS = 10 * 60_000;
+/** Orçamento ÚNICO da fase depois do `stack deploy`: convergência do web + espera do redis. */
+export const POST_DEPLOY_BUDGET_MS = 12 * 60_000;
 export const CONVERGE_POLL_MS = 5_000;
+
+/** Prazo monotônico de uma fase: quanto resta (≥ 0). */
+export interface Deadline {
+  remainingMs(): number;
+}
+
+export function deadlineIn(clock: Pick<Clock, 'monotonicMs'>, budgetMs: number): Deadline {
+  const end = clock.monotonicMs() + budgetMs;
+  return { remainingMs: () => Math.max(0, end - clock.monotonicMs()) };
+}
+
+/** O prazo de uma consulta dentro da fase: 60 s, ou o que resta do orçamento se for menos (calculado na hora de cada consulta). */
+export const queryTimeoutWithin = (deadline: Deadline): (() => number) => () => Math.min(QUERY_TIMEOUT_MS, deadline.remainingMs());
 const ROLLBACK_STATE = /^rollback_/;
 const COMPLETED_STATE = 'completed';
 const RUNNING_STATE = /^Running\b/;
@@ -38,11 +58,46 @@ export const snapshotOf = (service: ServiceInfo | null): ServiceSnapshot => ({
 /** A referência de imagem do serviço é a tag nova (com ou sem o digest que o Docker pode acrescentar). */
 export const isImageRef = (image: string, ref: string): boolean => image === ref || image.startsWith(`${ref}@sha256:`);
 
+/** Um serviço como estava ANTES de qualquer carga (ou `null`) e a tag nova que o deploy vai usar nele. */
+export interface RedeployTarget {
+  readonly service: ServiceInfo | null;
+  readonly ref: string;
+}
+
+/** Estados TERMINAIS de uma tarefa do Swarm; qualquer outro (inclusive um desconhecido) conta como tarefa viva ou em transição. */
+const TERMINAL_TASK_STATES: ReadonlySet<string> = new Set(['complete', 'shutdown', 'failed', 'rejected', 'orphaned', 'remove']);
+const taskState = (task: RunningTask): string => (task.CurrentState.trim().split(/\s+/)[0] ?? '').toLowerCase();
+const isLiveTask = (task: RunningTask): boolean => !TERMINAL_TASK_STATES.has(taskState(task));
+
+/** Tarefa que de fato roda a tag nova: `CurrentState` Running E a ref da tarefa é a tag nova (revisão do PR #82, item 2). */
+const runsRef = (task: RunningTask, ref: string): boolean => RUNNING_STATE.test(task.CurrentState) && isImageRef(task.Image, ref);
+
+/**
+ * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82 (rodada 4): o build das imagens não é reprodutível, então o mesmo commit
+ * traz OUTRA imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não
+ * atualizaria nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem
+ * PD-01..PD-08. Regra incondicional, sem comparar ids de imagem, logo depois do passo 8 e antes de qualquer efeito do passo 9: para o web e o
+ * Worker que existem, `E_SAME_COMMIT_REDEPLOY` se
+ *  (a) a imagem da SPEC do serviço é a tag nova (com ou sem `@sha256:`), ou
+ *  (b) alguma tarefa com estado atual NÃO terminal (consulta sem filtro de desired-state: new, pending, assigned, accepted, preparing, ready,
+ *      starting, running, ou um estado desconhecido) roda a tag nova.
+ * Tag já em uso ou em transição = commit novo obrigatório. Falha de consulta ⇒ `E_INTERNAL`.
+ */
+export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], deps: ReceiverDeps): Promise<void> {
+  for (const { service, ref } of targets) {
+    if (service === null) continue;
+    const refuse = (why: string): ReceiverError => new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} ${why}`);
+    if (isImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, ref)) throw refuse("spec already uses this commit's tag");
+    const tasks = await allTasks(service.Spec.Name, 'E_INTERNAL', deps);
+    if (tasks.some((task) => isLiveTask(task) && isImageRef(task.Image, ref))) throw refuse("has a non-terminal task on this commit's tag");
+  }
+}
+
 /** Todas as tarefas em execução do serviço rodam a tag nova E a imagem de id `imageId` (pelo contêiner); `false` se ainda não há tarefa. */
-export async function tasksRunImage(serviceName: string, ref: string, imageId: string, deps: ReceiverDeps): Promise<boolean> {
-  const tasks = await runningTasks(serviceName, 'E_CONVERGE_TIMEOUT', deps);
-  if (tasks.length === 0 || !tasks.every((task) => isImageRef(task.Image, ref) && RUNNING_STATE.test(task.CurrentState))) return false;
-  for (const task of tasks) if ((await taskImageId(task.ID, 'E_CONVERGE_TIMEOUT', deps)) !== imageId) return false;
+export async function tasksRunImage(serviceName: string, ref: string, imageId: string, deps: ReceiverDeps, timeout: () => number): Promise<boolean> {
+  const tasks = await runningTasks(serviceName, 'E_CONVERGE_TIMEOUT', deps, timeout);
+  if (tasks.length === 0 || !tasks.every((task) => runsRef(task, ref))) return false;
+  for (const task of tasks) if ((await taskImageId(task.ID, 'E_CONVERGE_TIMEOUT', deps, timeout)) !== imageId) return false;
   return true;
 }
 
@@ -58,26 +113,30 @@ interface Expectation {
 /** `true` se o `stack deploy` mudou a especificação do web (então uma atualização nova tem de terminar `completed`). */
 const specChanged = (before: ServiceSnapshot, after: ServiceInfo): boolean => before.existed && before.specJson !== after.specJson;
 
-async function pollOnce(expect: Expectation, deps: ReceiverDeps): Promise<PollVerdict> {
-  const service = await inspectService(expect.serviceName, 'E_CONVERGE_TIMEOUT', deps);
+async function pollOnce(expect: Expectation, deps: ReceiverDeps, timeout: () => number): Promise<PollVerdict> {
+  const service = await inspectService(expect.serviceName, 'E_CONVERGE_TIMEOUT', deps, timeout);
   if (service === null) return 'waiting';
   const status = service.UpdateStatus ?? null;
   const isNewUpdate = status !== null && (status.StartedAt ?? null) !== expect.before.startedAt;
   if (isNewUpdate && ROLLBACK_STATE.test(status.State)) return 'rolled_back';
   const needsUpdate = specChanged(expect.before, service);
   if ((needsUpdate && !isNewUpdate) || (isNewUpdate && status.State !== COMPLETED_STATE)) return 'waiting';
-  return (await tasksRunImage(expect.serviceName, expect.ref, expect.imageId, deps)) ? 'converged' : 'waiting';
+  return (await tasksRunImage(expect.serviceName, expect.ref, expect.imageId, deps, timeout)) ? 'converged' : 'waiting';
 }
 
-/** Espera a convergência do web; lança `E_ROLLED_BACK` ou `E_CONVERGE_TIMEOUT`. Falha passageira de consulta só é registrada. */
-export async function waitForConvergence(serviceName: string, ref: string, imageId: string, before: ServiceSnapshot, deps: ReceiverDeps): Promise<void> {
+/**
+ * Espera a convergência do web dentro de `deadline` (o orçamento da fase pós-deploy); lança `E_ROLLED_BACK` ou `E_CONVERGE_TIMEOUT`. Falha
+ * passageira de consulta só é registrada. O relógio é conferido antes de cada consulta.
+ */
+export async function waitForConvergence(serviceName: string, ref: string, imageId: string, before: ServiceSnapshot, deadline: Deadline, deps: ReceiverDeps): Promise<void> {
   const expect: Expectation = { serviceName, ref, imageId, before };
-  const deadline = deps.clock.monotonicMs() + CONVERGE_TIMEOUT_MS;
-  while (deps.clock.monotonicMs() < deadline) {
-    await deps.clock.sleep(CONVERGE_POLL_MS);
+  const timeout = queryTimeoutWithin(deadline);
+  while (deadline.remainingMs() > 0) {
+    await deps.clock.sleep(Math.min(CONVERGE_POLL_MS, deadline.remainingMs()));
+    if (deadline.remainingMs() <= 0) break;
     let verdict: PollVerdict = 'waiting';
     try {
-      verdict = await pollOnce(expect, deps);
+      verdict = await pollOnce(expect, deps, timeout);
     } catch (error) {
       deps.log.write('converge.query_failed', { note: error instanceof ReceiverError ? error.logNote : 'unexpected' });
     }
@@ -87,5 +146,5 @@ export async function waitForConvergence(serviceName: string, ref: string, image
       return;
     }
   }
-  throw new ReceiverError('E_CONVERGE_TIMEOUT', null, 'web service did not converge in 10 minutes');
+  throw new ReceiverError('E_CONVERGE_TIMEOUT', null, 'web service did not converge within the post-deploy budget');
 }

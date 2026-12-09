@@ -1,16 +1,16 @@
 import nodePath from 'node:path';
 import type { ReceiverConfig } from './args';
-import { listBundle, loadBundle } from './bundle';
+import { GZIP_TEST_TIMEOUT_MS, imageTag, LIST_TIMEOUT_MS, listBundle, LOAD_TIMEOUT_MS, loadBundle, MEMBER_READ_TIMEOUT_MS } from './bundle';
 import { ReceiverError } from './codes';
-import { snapshotOf, waitForConvergence } from './converge';
-import { dockerRootDir, inspectService, runProgram } from './docker';
+import { deadlineIn, POST_DEPLOY_BUDGET_MS, refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
+import { dockerRootDir, inspectService, QUERY_TIMEOUT_MS, runProgram } from './docker';
 import type { DeployCommand } from './grammar';
 import { checkHostConfig, isUnderPrefix, MAX_HOST_VARS_BYTES, parseHostVarsFile, type HostConfig } from './host-vars';
 import type { ReceiverDeps } from './ports';
 import { runPostdeployChecks, TRUST_KEYS_ENV } from './postdeploy';
 import { bundleFileName, INCOMING_DIR } from './staging';
 import { bindSources, interpolatedNames, readVerifiedStack, removeStaleStackCopies, writePrivateCopies, type VerifiedStack } from './stack-files';
-import { installTrustList, receiveTrustList, writePendingTrustList } from './trust';
+import { installTrustList, receiveTrustList, TRUST_STDIN_IDLE_MS, writePendingTrustList } from './trust';
 
 /*
  * P9.3a — `deploy <sha40> <bundle-sha256> <stack-sha256> <overlay-sha256|-> <trust-sha256> <supabase-fp12>`, os passos 1 a 15 do §5.6, NA ORDEM.
@@ -22,9 +22,26 @@ const GIB = 1024 * 1024 * 1024;
 /** Passo 8: livre na raiz do Docker ≥ max(10 GiB, 2 × pacote DESCOMPACTADO, pela listagem; revisão do PR #70). */
 export const MIN_FREE_BYTES = 10 * GIB;
 export const BUNDLE_FREE_FACTOR = 2;
-const FOLDERS_CHECK_TIMEOUT_MS = 120_000;
-const STACK_CONFIG_TIMEOUT_MS = 120_000;
-const STACK_DEPLOY_TIMEOUT_MS = 10 * 60_000;
+export const FOLDERS_CHECK_TIMEOUT_MS = 120_000;
+export const STACK_CONFIG_TIMEOUT_MS = 120_000;
+export const STACK_DEPLOY_TIMEOUT_MS = 10 * 60_000;
+/** Trabalho local sem filho (sha256 do pacote de até 3 GiB, cópias privadas, lista): folga fixa no pior caso. */
+export const LOCAL_WORK_ALLOWANCE_MS = 5 * 60_000;
+
+/**
+ * Pior caso do `deploy` (revisão do PR #82, orçamento do job): a soma dos prazos de CADA filho que ele pode rodar, na ordem do §5.6, para
+ * `workerReplicas` réplicas do Worker. Consultas de 60 s: passo 7 (1), `docker info` (1), recusa do mesmo commit (2 inspect + 2 ps), as 2
+ * `docker image inspect` do passo 9, a fotografia do web (1) e as PD-xx (`service ls`, `service inspect` da stack, Worker, web, `service ps` do
+ * web + 2 por tarefa; com Worker ligado, `service ps` + 2 por réplica). Leituras do pacote: listagem, `gzip -t`, `manifest.json` e os 2
+ * `Config` do containerd. A fase depois do `stack deploy` é o orçamento único de 12 min (cada consulta nela já limitada ao que resta).
+ */
+export function deployWorstCaseMs(workerReplicas: number): number {
+  const workerTaskQueries = workerReplicas > 0 ? 1 + 2 * workerReplicas : 0;
+  const queries = 1 + 1 + 4 + 2 + 1 + (4 + 1 + 2) + workerTaskQueries;
+  const bundleReads = LIST_TIMEOUT_MS + GZIP_TEST_TIMEOUT_MS + 3 * MEMBER_READ_TIMEOUT_MS;
+  const programs = FOLDERS_CHECK_TIMEOUT_MS + bundleReads + LOAD_TIMEOUT_MS + STACK_CONFIG_TIMEOUT_MS + STACK_DEPLOY_TIMEOUT_MS;
+  return TRUST_STDIN_IDLE_MS + LOCAL_WORK_ALLOWANCE_MS + programs + queries * QUERY_TIMEOUT_MS + POST_DEPLOY_BUDGET_MS;
+}
 const SMALL_OUTPUT = 256 * 1024;
 const STACK_CONFIG_MAX_OUTPUT = 4 * 1024 * 1024;
 
@@ -150,14 +167,21 @@ export async function runDeploy(command: DeployCommand, config: ReceiverConfig, 
   await checkWorkerDrift(config, host, deps); // 7
   const listing = await listBundle(bundle.file, deps); // 8: membros do pacote, sem carregar nada
   await checkDisk(listing.uncompressedBytes, deps); // 8
-  const images = await loadBundle(bundle.file, listing, config.env, command.sha40, deps); // 9
   const webService = `${config.stackName}_gmn-web`;
+  const tag = imageTag(config.env, command.sha40);
+  const redeployTargets = [
+    { service: await inspectService(webService, 'E_INTERNAL', deps), ref: `gmn-web:${tag}` },
+    { service: await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps), ref: `gmn-worker:${tag}` },
+  ];
+  await refuseSameCommitRedeploy(redeployTargets, deps); // 8a: pela tag, ANTES de qualquer carga (revisão do PR #82)
+  const images = await loadBundle(bundle.file, listing, config.env, command.sha40, deps); // 9
   const before = snapshotOf(await inspectService(webService, 'E_INTERNAL', deps));
   const env = stackEnvironment(host, stack, images.tag, trust.value, deps.childPath);
   // a lista nova fica PENDENTE antes do stack deploy (o serviço pode rodar com ela mesmo se o deploy falhar depois); promovida no passo 14
   await configureAndDeploy(config, stack, env, () => writePendingTrustList(trust, config.stateDir, deps), deps); // 10, 11
-  await waitForConvergence(webService, images.webRef, images.webImageId, before, deps); // 12
-  await runPostdeployChecks({ stackName: config.stackName, env: config.env, webRef: images.webRef, workerRef: images.workerRef, webImageId: images.webImageId, workerImageId: images.workerImageId, workerReplicas: host.workerReplicas, trustValue: trust.value }, deps); // 13
+  const postDeploy = deadlineIn(deps.clock, POST_DEPLOY_BUDGET_MS); // um orçamento para 12 e a espera do redis do 13 (revisão do PR #82)
+  await waitForConvergence(webService, images.webRef, images.webImageId, before, postDeploy, deps); // 12
+  await runPostdeployChecks({ stackName: config.stackName, env: config.env, webRef: images.webRef, workerRef: images.workerRef, webImageId: images.webImageId, workerImageId: images.workerImageId, workerReplicas: host.workerReplicas, trustValue: trust.value }, postDeploy, deps); // 13
   const installedSha256 = await installTrustList(trust, config.stateDir, deps); // 14
   await deps.fs.unlink(bundle.file).catch(() => deps.log.write('deploy.bundle_unlink_failed'));
   deps.log.write('deploy.done', { tag: images.tag, stackSha256: command.stackSha256, overlaySha256: command.overlaySha256, trustInstalledSha256: installedSha256 });
