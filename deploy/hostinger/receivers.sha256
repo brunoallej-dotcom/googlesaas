@@ -2,7 +2,7 @@
 # Refeito no mesmo PR que muda o fonte; conferido pelo job "receivers artifact (build, hash)" do ci.yml. Uma linha por artefato (deploy,
 # P9.3a; manifestos, P9.3b) e depois uma por modelo de wrapper (deploy/hostinger/receivers/), na ordem de VERSIONED_FILE_NAMES
 # (scripts/build-receivers-artifact.ts); o build copia os modelos para a pasta de saída.
-e506a4658e79ed3ace80cce8fafe53fe3dc0198703596945382fe00c9ab97f91  gmn-deploy-receiver.cjs
+e89b9a71ee7f205b5bb613a27a8711b64def112c2e5d29c0bcff24158e8acd2a  gmn-deploy-receiver.cjs
 9f69511440220b9675fff407e2d8c40e2d03089eaeb22d303af589cc48b8d588  gmn-seal-receiver.cjs
 fb90eadc64462cc437f1316d7920ec879e226ca5bf2aa94aa2cdbaa9fb4c279a  gmn-deploy.modelo.sh
 b340623e545e1ce4ed7fba59cb1ce42e043c4dcbae38b9b0ccba242e93b7c278  gmn-hml-deploy.modelo.sh
