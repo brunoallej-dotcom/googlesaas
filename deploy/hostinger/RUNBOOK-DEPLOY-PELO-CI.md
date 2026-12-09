@@ -60,7 +60,7 @@ por execução (spec §5.9), que vai para o `RELATORIO-DE-IMPLANTACAO.md`. Os c�
 | `SSH_CONNECT_FAILED AUTH` / `OTHER` | 8 e 9 | chave pública ausente no host, `sshd`, porta ou rede (Q-2, aceita em 23/11/2026: porta aberta aos runners, só chave, `fail2ban`) |
 | `BUNDLE_MISSING` / `BUNDLE_CHANGED` / `TRUST_LIST_CHANGED` | 8 e 9 | o arquivo mudou entre passos do job: investigar o runner; disparar de novo |
 | `E_…` (ex.: `E_STACK_FILE_MISMATCH`) | 8 e 9 | código do receptor, só do conjunto fechado da spec §5.8 e remontado pelo job; `E_STACK_FILE_MISMATCH` = instalar a stack do commit (H-08) |
-| `E_SAME_COMMIT_REDEPLOY` | 9 | redeploy do mesmo commit: o serviço já roda a mesma tag com outra imagem (o build não é reprodutível) e o Swarm não atualizaria nada. O receptor recusa antes de implantar; o serviço segue com a imagem anterior. Para implantar de novo, faça um commit novo na `main` e dispare o deploy dele |
+| `E_SAME_COMMIT_REDEPLOY` | 9 | redeploy do mesmo commit: o serviço já roda a mesma tag com outra imagem (o build não é reprodutível) e o Swarm não atualizaria nada. O receptor recusa antes do `docker load` (nenhuma tag muda) e de implantar; o serviço segue com a imagem anterior. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. Faça o commit novo e dispare o deploy dele |
 | `RECEIVER_UNKNOWN_ERROR EXIT_<n>` / `RECEIVER_BAD_OUTPUT` | 8 e 9 | o receptor respondeu fora do conjunto fechado (código, saída numérica ou detalhe desconhecido): o job não repete nada; ler o log local do receptor no host |
 | `TRUST_LIST_INSTALLED_MISMATCH` | 9 | a lista instalada não é a enviada: incidente; conferir o log do receptor |
 | `EX_CHECK_FAILED EX-0n` / `EX_CONFIG_INVALID` | 10 | `EX-01` `/login` ≠ 200, `EX-02`/`EX-03` ≠ 401: o serviço já foi atualizado; decidir pelo §6 |
@@ -667,12 +667,13 @@ roda as verificações PD-01 a PD-08) e faz a verificação externa (EX-01 a EX-
 
 **Redeploy e primeiro deploy (achados de 27/11/2026, corrigidos no receptor):**
 
-- **Redeploy do mesmo commit** sai com `E_SAME_COMMIT_REDEPLOY` (saída 67), logo depois do `docker load` e antes do `stack deploy`:
-  o build das imagens não é reprodutível, a tag `<ambiente>-<SHA40>` é a mesma e o Swarm não atualiza um serviço com especificação
-  idêntica. Nada é implantado e o serviço continua com a imagem anterior, sem estrago. Para implantar de novo, use um commit novo na
-  `main`. (Antes da correção, o mesmo caso esperava 10 minutos e saía `E_CONVERGE_TIMEOUT`.)
-- **No primeiro deploy (ou com a especificação do redis trocada)**, o receptor espera o redis ficar 1/1, por até 10 minutos, antes das
-  verificações PD-01 a PD-08. Só se o prazo vencer sai `E_POSTDEPLOY_CHECK PD-02`; então confira com `docker service ls --filter
+- **Redeploy do mesmo commit** sai com `E_SAME_COMMIT_REDEPLOY` (saída 67), depois de conferir o `manifest.json` do pacote e **antes**
+  do `docker load` (nenhuma tag local muda): o build das imagens não é reprodutível, a tag `<ambiente>-<SHA40>` é a mesma e o Swarm não
+  atualiza um serviço com especificação idêntica. Nada é carregado nem implantado e o serviço continua com a imagem anterior, sem
+  estrago. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. (Antes da correção, o mesmo caso esperava 10 minutos e saía `E_CONVERGE_TIMEOUT`.)
+- **No primeiro deploy (ou com a especificação do redis trocada)**, o receptor espera o redis ficar 1/1 antes das verificações PD-01 a
+  PD-08. A convergência do web e essa espera dividem **um** orçamento de 12 minutos, contado do fim do `stack deploy`. Só se ele vencer
+  sai `E_POSTDEPLOY_CHECK PD-02` (ou `E_CONVERGE_TIMEOUT`, se o web não convergiu); então confira com `docker service ls --filter
   name=gmn-hml_` e os logs do redis.
 - Estas correções só valem no host depois de reinstalar o receptor de deploy pelo H-04 (artefato com o hash novo de
   `deploy/hostinger/receivers.sha256`); com o receptor antigo, os dois comportamentos antigos continuam.
