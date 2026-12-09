@@ -312,7 +312,7 @@ test('P9.4 receptor: só códigos do conjunto fechado do §5.8, com a saída num
   assertNoLeak(result, 'caminho-real-sentinela', 'saida do docker');
 
   // P9.3a: E_HOST_CONFIG sem detalhe (linha fora do parser sem nome da lista fechada) é público como E_HOST_CONFIG, não RECEIVER_UNKNOWN_ERROR
-  const accepted: Array<[number, string]> = [[64, 'ERRO E_POSTDEPLOY_CHECK PD-07'], [52, 'ERRO E_HOST_CONFIG GMN_IMAGE_TAG'], [52, 'ERRO E_HOST_CONFIG'], [66, 'ERRO E_TRUST_LIST_TRANSITION']];
+  const accepted: Array<[number, string]> = [[64, 'ERRO E_POSTDEPLOY_CHECK PD-07'], [52, 'ERRO E_HOST_CONFIG GMN_IMAGE_TAG'], [52, 'ERRO E_HOST_CONFIG'], [66, 'ERRO E_TRUST_LIST_TRANSITION'], [67, 'ERRO E_SAME_COMMIT_REDEPLOY']];
   for (const [rc, line] of accepted) {
     const fixture = receiverFixture(t, [{ rc, stderr: `aviso qualquer\n${line}\n` }]);
     const out = runScript(fixture.sandbox, 'receiver-call.sh', ['upload'], uploadEnv(fixture));

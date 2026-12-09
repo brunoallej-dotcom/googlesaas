@@ -132,6 +132,11 @@ export interface DockerScenario {
   listing?: string;
   /** Chamado antes de cada programa (ex.: trocar a stack instalada no meio do deploy). */
   beforeCall?: (request: RunRequest) => void;
+  /**
+   * Quantos `docker service ls` depois do `stack deploy` ainda mostram o redis `0/1` (corrida do primeiro deploy, achado de 27/11/2026: o redis
+   * recém-criado ou com a especificação trocada ainda não está saudável quando o web já convergiu).
+   */
+  redisNotReadyLs?: number;
 }
 
 /** O que um `docker stack config|deploy` recebeu: os `-c` e os bytes de cada um NO MOMENTO da chamada. */
@@ -230,6 +235,7 @@ export class FakeRunner implements ProcessRunner {
   private readonly taskImages = new Map<string, string>();
   private readonly containers = new Map<string, string>();
   private deployed = false;
+  private lsAfterDeploy = 0;
   private oldWebImage = 'gmn-web:anterior';
   constructor(readonly scenario: DockerScenario, readonly stackName: string, readonly env: 'producao' | 'homologacao') {}
 
@@ -322,9 +328,12 @@ export class FakeRunner implements ProcessRunner {
 
   private list(): RunResult {
     if (this.scenario.serviceLsFails) return result(1, '', 'Cannot connect');
+    const redisStarting = this.deployed && this.lsAfterDeploy < (this.scenario.redisNotReadyLs ?? 0);
+    if (this.deployed) this.lsAfterDeploy += 1;
     const lines = [...this.scenario.services.values()].map((service) => {
       const desired = service.Spec.Mode.Replicated?.Replicas ?? 0;
-      return JSON.stringify({ ID: service.ID, Name: service.Spec.Name, Replicas: service.running === 'down' ? `0/${desired}` : `${desired}/${desired}`, Ports: '' });
+      const down = service.running === 'down' || (redisStarting && service.Spec.Name === `${this.stackName}_gmn-redis`);
+      return JSON.stringify({ ID: service.ID, Name: service.Spec.Name, Replicas: down ? `0/${desired}` : `${desired}/${desired}`, Ports: '' });
     });
     return result(0, `${lines.join('\n')}\n`);
   }

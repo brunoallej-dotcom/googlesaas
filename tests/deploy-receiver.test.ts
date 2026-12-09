@@ -801,6 +801,90 @@ test('revisão do PR #70 (item 5): com uma pendente de um deploy que falhou, a l
 
 /* ===================================================================================================================== passo 13 */
 
+const OTHER_IMAGE_ID = `sha256:${'7'.repeat(64)}`;
+const withWorkerReplicas = (w: World, replicas: number): void => fs.writeFileSync(w.hostVarsFile, fs.readFileSync(w.hostVarsFile, 'utf8').replace('GMN_WORKER_REPLICAS=0', `GMN_WORKER_REPLICAS=${replicas}`));
+const trustValueOf = (w: World): string => w.trust.toString('ascii').slice(0, -1).split('\n').join(',');
+
+test('achado de 27/11/2026 (redeploy do mesmo commit): web já com a MESMA tag e as tarefas rodando OUTRO id de imagem ⇒ E_SAME_COMMIT_REDEPLOY (saída 67) logo depois do load, sem stack config, sem stack deploy, sem esperar, sem pendente e sem instalar', async () => {
+  for (const env of ['producao', 'homologacao'] as const) {
+    for (const suffix of ['', `@sha256:${'9'.repeat(64)}`]) {
+      const installed = trustFile([trustLine(testKey(env === 'homologacao' ? 'ensaio-chave-x' : 'chave-prod-x'))]);
+      const w = world({ env, installed });
+      w.trust = trustFile([installed.toString('ascii').trim(), trustLine(w.keys.a)]);
+      const web = `${w.stackName}_gmn-web`;
+      w.scenario.services.set(web, { ...baseService(web, `gmn-web:${w.tag}${suffix}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(w)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+      w.scenario.specUnchanged = true;
+      w.scenario.runningImageIds = new Map([[web, OTHER_IMAGE_ID]]);
+      const r = await deploy(w);
+      refusedWith(r, 'ERRO E_SAME_COMMIT_REDEPLOY');
+      assert.equal(r.outcome.exitCode, 67, `${env}${suffix}`);
+      assert.ok(loaded(r), 'detectado DEPOIS do docker load (o id carregado é a referência)');
+      assert.ok(!r.runner.called(['stack']), 'nem stack config nem stack deploy');
+      assert.equal(r.clock.slept, 0, 'recusa imediata, sem esperar o prazo de 10 min');
+      assert.ok(!fs.existsSync(pendingPath(w)), 'sem pendente');
+      assert.deepEqual(fs.readFileSync(installedPath(w)), installed, 'a lista instalada fica');
+      assert.ok(fs.existsSync(bundlePath(w)), 'o pacote fica');
+    }
+  }
+});
+
+test('achado de 27/11/2026 (redeploy do mesmo commit): mesmo id carregado ⇒ segue e converge; tag anterior diferente ⇒ deploy normal; Worker ligado com a mesma tag e outro id ⇒ E_SAME_COMMIT_REDEPLOY', async () => {
+  const same = world();
+  same.scenario.services.set('gmn_gmn-web', { ...baseService('gmn_gmn-web', `gmn-web:${same.tag}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(same)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+  same.scenario.specUnchanged = true;
+  same.scenario.updateStates = ['stale-new-image'];
+  const ok = await deploy(same);
+  assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
+  const older = world();
+  older.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+  older.scenario.runningImageIds = new Map([['gmn_gmn-web', OTHER_IMAGE_ID]]);
+  older.scenario.updateStates = ['stale', 'updating', 'completed'];
+  older.scenario.afterDeploy = () => older.scenario.runningImageIds?.delete('gmn_gmn-web');
+  const normal = await deploy(older);
+  assert.equal(normal.outcome.exitCode, 0, String(normal.outcome.stderr));
+  const worker = world();
+  withWorkerReplicas(worker, 1);
+  worker.scenario.services.set('gmn_gmn-web', { ...baseService('gmn_gmn-web', `gmn-web:${worker.tag}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(worker)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+  worker.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:${worker.tag}`, 1));
+  worker.scenario.specUnchanged = true;
+  worker.scenario.runningImageIds = new Map([['gmn_gmn-worker', OTHER_IMAGE_ID]]);
+  const refused = await deploy(worker);
+  refusedWith(refused, 'ERRO E_SAME_COMMIT_REDEPLOY');
+  assert.ok(!stackDeployed(refused));
+});
+
+test('achado de 27/11/2026 (corrida da PD-02): redis recém-criado (primeiro deploy) ou trocado que fica 1/1 alguns segundos depois do web ⇒ o receptor ESPERA (relógio injetado, 5 s entre consultas) e o deploy passa; redis ainda 1/1 na hora não espera nada', async () => {
+  const baseline = await deploy(world());
+  assert.equal(baseline.outcome.exitCode, 0, String(baseline.outcome.stderr));
+  for (const env of ['producao', 'homologacao'] as const) {
+    const first = world({ env });
+    first.scenario.redisNotReadyLs = 3;
+    const r = await deploy(first);
+    assert.equal(r.outcome.exitCode, 0, `${env}: ${String(r.outcome.stderr)}`);
+    assert.equal(r.clock.slept - baseline.clock.slept, 3 * 5_000, `${env}: três consultas de 5 s a mais`);
+  }
+  const changed = world();
+  changed.scenario.services.set('gmn_gmn-redis', baseService('gmn_gmn-redis', 'redis:7.4.10-alpine', 1));
+  changed.scenario.redisNotReadyLs = 2;
+  assert.equal((await deploy(changed)).outcome.exitCode, 0);
+});
+
+test('achado de 27/11/2026 (corrida da PD-02): redis que nunca fica 1/1 ⇒ E_POSTDEPLOY_CHECK PD-02 (saída 64) depois de esperar 10 min, sem instalar; a ordem das verificações não muda (web fora ⇒ PD-01)', async () => {
+  const never = world();
+  never.scenario.redisNotReadyLs = Number.POSITIVE_INFINITY;
+  const r = await deploy(never);
+  refusedWith(r, 'ERRO E_POSTDEPLOY_CHECK PD-02');
+  assert.equal(r.outcome.exitCode, 64);
+  const baseline = await deploy(world());
+  assert.ok(r.clock.slept - baseline.clock.slept >= 10 * 60_000, 'esperou o prazo inteiro do redis');
+  assert.ok(!fs.existsSync(installedPath(never)));
+  const webDown = world();
+  webDown.scenario.redisNotReadyLs = Number.POSITIVE_INFINITY;
+  webDown.scenario.afterDeploy = (services) => void ((services.get('gmn_gmn-web') as { running: string }).running = 'down');
+  refusedWith(await deploy(webDown), 'ERRO E_POSTDEPLOY_CHECK PD-01');
+});
+
+
 test('P9-D10 cada PD-01 a PD-08 reprovado ⇒ E_POSTDEPLOY_CHECK <PD-xx> (saída 64), e a lista não é instalada', async () => {
   type Breaker = (services: Map<string, import('./helpers/deploy-receiver-fakes').FakeService>, w: World) => void;
   const web = (w: World) => `${w.stackName}_gmn-web`;
