@@ -354,7 +354,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
   Worker, entrega do manifesto pelo canal do CI; D-01 não se aplica) e a estação WSL do responsável como desvio declarado D-03.
 - **Chave de ensaio `ensaio-w5-20261209`** gerada offline na estação WSL (D-03), com PBKDF2-HMAC-SHA256, 600 000 iterações e
   AES-256-CBC, por causa do **achado A-01**: o scrypt N = 2^17 do runbook passa do limite padrão de 32 MiB do scrypt no OpenSSL, na
-  geração e na decifragem pelo `sign`. O runbook do custodiante §4.1, §4.3 e §4.4 passou a fixar o PBKDF2 (PR desta correção);
+  geração e na decifragem pelo `sign`. O runbook do custodiante §4.1, §4.3 e §4.4 passou a fixar o PBKDF2 (#86);
   o código do `sign` não muda.
 - **Lista de confiança da homologação** com a chave do ensaio: PR #85 (aberto). **Receptor de deploy** (PD-02 com espera e redeploy do
   mesmo commit): PR #82 em revisão.
