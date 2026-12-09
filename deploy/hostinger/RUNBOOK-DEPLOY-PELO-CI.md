@@ -920,3 +920,42 @@ sudo tail -n 20 "/var/log/gmn-receivers/${AMB}-seals.log"
   grupo e modos de volta; depois, dispare a entrega. **Nunca** copie um manifesto avulso à mão para "destravar" (isso é exatamente o que o
   canal impede, D15.5); sem um conjunto completo conferido, é incidente com a sua decisão registrada.
 - **Chave de manifestos sob suspeita:** corte o acesso (§5, com `gmn-hml-seals` / `gmn-seals`) e troque o par (§4).
+
+### 8.5 Execução na pilha de homologação (ensaio W5.3: S-01 e S-02)
+
+Achados de 09/12/2026, ao preparar o ensaio W5.3 (roteiro em `docs/phase6-auditoria-link/p1-relatorio-ensaio-modelo.md`). O host não
+tem clone do repositório nem Node no `PATH`, as imagens não levam `scripts/` e o web monta a pasta de evidências **só para leitura**
+(`stack.yml`, bind `/data/evidence` com `read_only: true`). Por isso a pasta da auditoria nasce no host, antes do `ENROLL`, e a coleta
+simulada roda com a imagem do Worker do commit implantado. Tudo como root, **só na VPS de homologação** (`/srv/gmn-hml/`); nunca em
+produção, onde a coleta simulada é recusada.
+
+Ordem: (1) gerar `<AUD>` → (2) criar a pasta da auditoria no host → (3) `ENROLL` no web autenticado (S-01) → (4) coleta simulada na
+mesma pasta (S-02) → `export`, conferência e `sign` na estação (S-03 a S-10) → entrega pelo canal (S-11, §8.2 passos 1 a 5).
+
+**1. `<AUD>`.** Gerado numa máquina qualquer, como no runbook do custodiante §6.1 (o canal só aceita `aud-<16 hex>`; outro formato
+recusa `SEALS_UNEXPECTED_PATH` no PR do manifesto):
+
+```bash
+echo "aud-$(openssl rand -hex 8)"
+```
+
+**2. Pasta da auditoria, antes do `ENROLL`.** `POST /api/link-audit/decisions/<AUD>/ledger` com `{"action":"ENROLL"}` responde
+`AUDIT_NOT_FOUND` se `/data/evidence/<AUD>` não existe ou não se lê: o `ledgerAction` de `src/lib/link-audit-decisions/service.ts`
+consulta a integridade das evidências antes de inscrever, e o leitor devolve "não encontrada" sem a pasta. O web não consegue criá-la
+(bind só leitura). Uma pasta **vazia** basta: o leitor a aceita como `INCOMPLETE` (`verifyAudit`, `src/lib/link-audit-evidence/store.ts`).
+Pasta que já existe é recusada: gere outro id.
+
+```bash
+( set -eu
+  AUD='<AUD>'; D="/srv/gmn-hml/evidence/$AUD"
+  printf '%s\n' "$AUD" | grep -Eqx 'aud-[0-9a-f]{16}' || { echo "PARE: id fora do padrão aud-<16 hex>" >&2; exit 1; }
+  if [ -e "$D" ] || [ -L "$D" ]; then echo "PARE: $D já existe; gere outro id" >&2; exit 1; fi
+  mkdir -m 0700 "$D"                              # sem -p: falha se alguém criou o nome no meio tempo
+  chown 10001:10001 "$D"                          # o uid do web (lê) e do contêiner da coleta (grava)
+  stat -c '%u:%g %a %n' "$D"                      # esperado: 10001:10001 700
+)
+```
+
+**3. `ENROLL` (S-01).** Na interface autenticada (botão "Inscrever esta auditoria no livro" do painel do livro) ou pela sessão de um
+operador, `POST /api/link-audit/decisions/<AUD>/ledger` com `{"action":"ENROLL"}`. Esperado: auditoria inscrita e vazia. Anote a
+resposta no S-01.

@@ -25,7 +25,7 @@
 | Hash do artefato (`p1-sign-artifact.sha256`) | `<ARTIFACT_SHA256>` |
 | Node da estação (`<NODE22> --version`) | `<v22.x.y>` |
 | Pilha de homologação (rótulo; criada pelo responsável, D-G0-12) | `<PILHA_HOMOLOGACAO>` |
-| Auditoria do ensaio | `<AUDITORIA_DO_ENSAIO>` |
+| Auditoria do ensaio (`aud-<16 hex>`, gerada como no runbook do custodiante §6.1; o canal recusa outro formato) | `<AUDITORIA_DO_ENSAIO>` |
 | `keyId` descartável (começa por `ensaio-`, prefixo reservado) | `<KEY_ID_ENSAIO>` |
 
 ## 1. Pré-condições
@@ -64,7 +64,7 @@ hash, campo da vista). Um passo que falha para o ensaio; a falha e a correção 
 
 | # | Passo | Comando / ação (referência) | Esperado | Observado | Evidência |
 |---|---|---|---|---|---|
-| S-01 | Auditoria nova na pilha, inscrita no livro (`ENROLL`) | interface ou `POST …/decisions/{auditId}/ledger` | inscrita, vazia | `<…>` | `<…>` |
+| S-01 | Auditoria nova na pilha, inscrita no livro (`ENROLL`) | **antes**, no host: a pasta `<AUDITORIA_DO_ENSAIO>` criada vazia na pasta de evidências da pilha, `10001:10001` `0700`, recusada se já existir; **depois**, interface ou `POST …/decisions/{auditId}/ledger` com `{"action":"ENROLL"}` (runbook do deploy `deploy/hostinger/RUNBOOK-DEPLOY-PELO-CI.md` §8.5, passos 1 a 3) | `stat` da pasta = `10001:10001 700`; inscrita, vazia. Sem a pasta (o web a monta só para leitura e não a cria), a resposta é `AUDIT_NOT_FOUND`; a pasta vazia é aceita como `INCOMPLETE` | `<…>` | `<…>` |
 | S-02 | Coleta SIMULADA, sem Serper e sem rede, com hash `--json` registrado em canal separado | `GMN_LINK_AUDIT_HOMOLOGATION=1 npm run link-audit:collect -- --simulated --audit <AUDITORIA_DO_ENSAIO> --operator <E-MAIL_DO_OPERADOR> --evidence-dir <PASTA_DE_EVIDENCIAS_DA_PILHA_NO_HOST> --json` (spec §5.7; sem `--link`, `--name`, `--city` nem `--uf`: a empresa é a sintética fixa) | saída 0; `--json` = UM objeto com `source.provider: "SIMULATED"` e `source.simulated: true`; `c0001.capture.json` (com `simulated: true`) e `c0001.report-r0001.json` no layout versionado; `source.capture.sha256` anotado em canal separado. Sem a trava, o mesmo comando sai 3 e não grava nada | `<…>` | `<HASH_DO_COLETOR>` |
 | S-03 | Export da captura SIMULADA | `GMN_LINK_AUDIT_HOMOLOGATION=1 npm run link-audit:seal -- export --evidence-dir <COPIA_DAS_EVIDENCIAS> --audit <AUDITORIA_DO_ENSAIO> --collector-hash c0001=<HASH_DO_COLETOR> --max-gap-hours 24 --seals-dir <COPIA_DOS_MANIFESTOS> --out <FORA_DO_PROJETO>/<PACOTE>.json --simulated` (runbook do conferente §2, quadro do ensaio) | saída 0; a saída começa com "ATENÇÃO: SIMULADA — ensaio"; `attestable: true`; checks como na tabela do conferente; `packageSha256`. Controle negativo (recomendado, antes): o mesmo comando sem `--simulated`, ou sem a trava, sai 3 com `EXPORT_SIMULATED_CAPTURE` e não grava o `--out` | `<…>` | `<PACKAGE_SHA256>` |
 | S-04 | Conferência e dossiê A congelado | runbook do conferente §3–§4 | dossiê A com hash; o pacote traz `"simulated": true` (dentro do `packageSha256`) e o dossiê o registra como pacote SIMULADO do ensaio; verificações humanas marcadas **ENSAIO** (sem Serper nem painel real: o `PASS` registra o roteiro, não uma conferência real) | `<…>` | `<SHA256_DO_DOSSIE_A>` |
