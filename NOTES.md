@@ -336,6 +336,9 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
   não atualiza um serviço com especificação idêntica e o receptor espera a imagem nova. Redeploy exige commit novo (registrado no runbook §2).
   Backlog do receptor (próxima versão, exige reinstalar pelo H-04): PD-02 com espera e prazo, e redeploy do mesmo commit recusado de saída
   com código próprio (ou forçando a atualização). A produção não foi tocada em nenhum deles.
+  **Backlog feito no código (09/12/2026, branch `fix/deploy-receiver-converge`):** espera do redis 1/1 (10 min, 5 s) antes da PD-02 e
+  `E_SAME_COMMIT_REDEPLOY` (saída 67) antes do `stack deploy`; artefato com hash novo em `receivers.sha256`. Só vale no host depois de
+  reinstalar o receptor pelo H-04 (ação do responsável).
 - **Decisão do responsável (27/11/2026):** o repositório continua **público**. No plano gratuito, um repositório privado não tem
   *environments*, e os segredos e a aprovação obrigatória do deploy seriam ignorados.
 - **Pendência de produção registrada:** `src/lib/pdf/serve.ts` ainda lê PDFs históricos de `public/audits` (só leitura, último recurso).

@@ -657,14 +657,20 @@ inspect` e `docker info`; nada é carregado nem implantado antes do passo 9):
 8. **Disco:** espaço livre na raiz do Docker ≥ max(10 GiB, 3 × pacote), senão `E_DISK_LOW`.
 9. **Pacote:** `gzip -t`; `manifest.json` do tar lido sem extrair. Exatamente duas imagens, com `RepoTags` = `["gmn-web:<amb>-<sha40>"]`
    e `["gmn-worker:<amb>-<sha40>"]`, senão `E_BUNDLE_TAGS`. Depois, `docker load -i` (`E_DOCKER_LOAD`) e conferência de que os ids
-   carregados são os do manifesto.
+   carregados são os do manifesto. **Redeploy do mesmo commit** (achado de 27/11/2026): o build não é reprodutível, então o mesmo
+   commit carrega outro id sob a mesma tag `<amb>-<sha40>`, e o `stack deploy --resolve-image never` não mudaria nada. Antes do passo
+   10, se o web ou o Worker já existe com a tag nova e alguma tarefa em execução roda um id de imagem **diferente** do carregado, sai
+   `E_SAME_COMMIT_REDEPLOY` sem implantar (nada de `stack config`, `stack deploy` ou lista pendente). Mesmo id: segue normalmente.
 10. `docker stack config` com o ambiente do arquivo do host, mais `GMN_IMAGE_TAG=<amb>-<sha40>` e a lista (`E_STACK_CONFIG`; a
     saída vai só ao log local).
 11. `docker stack deploy --resolve-image never -c <stack> [-c <overlay>] <stack-name>` (`E_STACK_DEPLOY`). Sem `--prune`.
 12. **Convergência:** por até 10 min, a atualização do web termina `completed` e as tarefas rodam a imagem nova. Se terminar
     `rollback_*` (o `failure_action: rollback` do `stack.yml:148`), sai `E_ROLLED_BACK`; se o prazo vencer, `E_CONVERGE_TIMEOUT`.
     O receptor **nunca** faz rollback por conta própria (R6-09).
-13. **Verificações pós-deploy somente leitura** (de `VERIFICACAO-POS-DEPLOY.md` §1–2 e do EN-12), cada uma com id fixo:
+13. **Verificações pós-deploy somente leitura** (de `VERIFICACAO-POS-DEPLOY.md` §1–2 e do EN-12). Antes delas, o receptor espera o
+    redis ficar 1/1 por até 10 min (consulta a cada 5 s, relógio monotônico; achado de 27/11/2026: no primeiro deploy, ou com a
+    especificação do redis trocada, ele ainda sobe quando o web já convergiu). Vencido o prazo, as verificações rodam como sempre e
+    reprovam na PD-02. Cada verificação tem id fixo:
     PD-01 web 1/1; PD-02 redis 1/1; PD-03 Worker com as réplicas do arquivo (homologação: 0); PD-04 nenhuma porta publicada na
     stack; PD-05 Worker só com a pasta de PDFs e `/tmp`; PD-06 imagens = `gmn-web:<tag>` e `gmn-worker:<tag>`; PD-07 a variável da
     lista no web = a lista recebida; PD-08 produção sem `GMN_LINK_AUDIT_HOMOLOGATION` no web, homologação com `1`. Falha:
@@ -1004,6 +1010,7 @@ fecho ou o **nome** de uma variável. Nunca conteúdo de arquivo, caminho real, 
 | 64 | `E_POSTDEPLOY_CHECK <PD-xx>` | deploy | verificação pós-deploy falhou |
 | 65 | `E_DATA_PREFIX` | deploy | pasta de homologação fora do prefixo |
 | 66 | `E_TRUST_LIST_TRANSITION` | deploy | lista nova não é transição válida a partir da instalada |
+| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | o web ou o Worker já roda a mesma tag com outro id de imagem (redeploy do mesmo commit); nada implantado |
 
 O `ssh` sai com 255 quando não conecta. O job registra `SSH_CONNECT_FAILED`, e o host fica mascarado por ser segredo.
 
