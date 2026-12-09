@@ -24,6 +24,7 @@
 | Commit da `main` usado | `<COMMIT>` |
 | Hash do artefato (`p1-sign-artifact.sha256`) | `<ARTIFACT_SHA256>` |
 | Node da estação (`<NODE22> --version`) | `<v22.x.y>` |
+| Estação de assinatura do ensaio (rótulo; o WSL do responsável é o desvio declarado D-03) | `<ESTACAO_DO_ENSAIO>` |
 | Pilha de homologação (rótulo; criada pelo responsável, D-G0-12) | `<PILHA_HOMOLOGACAO>` |
 | Auditoria do ensaio (`aud-<16 hex>`, gerada como no runbook do custodiante §6.1; o canal recusa outro formato) | `<AUDITORIA_DO_ENSAIO>` |
 | `keyId` descartável (começa por `ensaio-`, prefixo reservado) | `<KEY_ID_ENSAIO>` |
@@ -34,7 +35,7 @@
 |---|---|---|---|
 | PC-1 | Pilha de homologação isolada pronta, sem dados reais nem Serper, com as pastas da Fase 6 e o volume de manifestos `:ro` no web | `<SIM/NÃO>` | `<…>` |
 | PC-2 | Fatias W5.2a (D15.6(d) e, para o S-16, o `close-key` sob `--permission` com a linha larga) e W5.2b (coleta SIMULADA, spec §5.7) na `main`. E a P9.5 (entrega dos manifestos pelo CI, PR #74) na `main`: o ensaio entrega pelo canal (S-11), e o desvio D-01 não se aplica (spec `docs/specs/ci-deploy-and-seal-delivery.md` §10.2, item 3) | `<SIM/NÃO>` | `<PR>` |
-| PC-3 | Estação conforme o runbook do custodiante §1 (E1–E8), sem rede durante a assinatura | `<SIM/NÃO>` | linha da sessão no livro |
+| PC-3 | Estação conforme o runbook do custodiante §1 (E1–E8), sem rede durante a assinatura; no ensaio, o WSL do responsável é aceito como desvio declarado (§5, D-03), nunca para a chave real | `<SIM/NÃO>` | linha da sessão no livro |
 | PC-4 | Nenhum ensaio da G2 rodando na mesma pilha | `<SIM/NÃO>` | `<…>` |
 | PC-5 | O web da pilha de homologação roda com `GMN_LINK_AUDIT_HOMOLOGATION=1` (exatamente `1`), exigido pelo S-12 e pelo S-13: sem a trava, a lista de chaves com a chave `ensaio-…` é recusada inteira e a evidência simulada bloqueia a finalização; **nunca em produção** (a `stack.yml` de produção não declara a variável, e isso é testado) | `<SIM/NÃO>` | `<rótulo da configuração da pilha>` |
 | PC-6 | A imagem do Worker do commit implantado está no host (`gmn-worker:homologacao-<SHA40>`, carregada por todo deploy mesmo com o Worker em 0 réplicas), para a coleta do S-02 (runbook do deploy §8.5, passo 4) | `<SIM/NÃO>` | `<SHA40>`; id da imagem |
@@ -103,6 +104,7 @@ hash, campo da vista). Um passo que falha para o ensaio; a falha e a correção 
 |---|---|---|---|
 | D-01 | **Não aplicável** desde a P9.5 (PR #74). Era o desvio previsto da D15.5 (entrega manual do manifesto na homologação, decisão do manager sob a delegação D15, 22/11/2026), que só valia se o ensaio rodasse antes da P9.5 (spec `ci-deploy-and-seal-delivery.md` §10.2, item 3) | nenhum: o ensaio entrega pelo canal (S-11) | os passos 6 a 9 do runbook do deploy §8.2 (idempotência `ALREADY_PRESENT`, recusa `E_EXISTS_DIFFERENT` e recusa do manifesto não assinado: P9-O06) continuam na G2, critério de entrada da produção; nunca há entrega manual em produção |
 | D-02 | **Esperado, declarado (D15.8):** a captura é SIMULADA (dados sintéticos, sem Serper, sem autorização de coleta nem painel de créditos) | o S-02 não exercita o Serper, a autorização nem o painel; as verificações humanas correspondentes ficam marcadas **ENSAIO** (S-04) | a coleta real é a W6 (D16), atestada com a chave real na cerimônia; em produção a captura simulada é recusada pelo `export` e não é finalizável |
+| D-03 | **Desvio declarado da D15.3 (só no ensaio; decisão do responsável, 09/12/2026):** a estação de assinatura do ensaio pode ser o WSL do responsável, não uma estação Linux dedicada. Condições: pasta própria fora do repositório e fora de `/tmp`, `/var/tmp` e `/dev/shm` (E4, E8), Node 22 por caminho absoluto (E3), rede desligada durante a assinatura (E2), e o resto do runbook do custodiante §1 conferido e registrado no livro | a estação do ensaio divide a máquina com o uso diário: o isolamento da D15.3 não é ensaiado aqui; a chave é descartável (`ensaio-…`) e é destruída no S-17 | **nunca** para a chave real: a cerimônia da W6 usa a estação dedicada da D15.3 (runbook do custodiante §1) |
 
 ## 6. Conclusão
 
