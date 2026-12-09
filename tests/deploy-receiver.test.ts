@@ -368,11 +368,7 @@ test('§5.6: até o passo 8 o Docker só é CONSULTADO (service inspect, info) e
   for (const call of calls.slice(0, firstLoadStep)) assert.match(call, /^(docker service inspect|docker info|folders-check|tar -tvzf)/, call);
   const listedAt = calls.indexOf(`tar -tvzf ${bundlePath(w)}`);
   assert.ok(listedAt >= 0 && listedAt < calls.findIndex((call) => call.startsWith('docker info')), 'a listagem do pacote vem antes do espaço livre (que usa o total descompactado)');
-  assert.deepEqual(calls.slice(firstLoadStep, firstLoadStep + 2), ['gzip -t ' + bundlePath(w), `tar -xzOf ${bundlePath(w)}`]);
-  // revisão do PR #82 (item 1): entre o manifest.json e o docker load, só as CONSULTAS da recusa do redeploy do mesmo commit (passo 9a)
-  const loadAt = calls.indexOf('docker load -i');
-  assert.ok(loadAt > firstLoadStep + 2);
-  for (const call of calls.slice(firstLoadStep + 2, loadAt)) assert.match(call, /^docker (service inspect|service ps|inspect --type)/, call);
+  assert.deepEqual(calls.slice(firstLoadStep, firstLoadStep + 3), ['gzip -t ' + bundlePath(w), `tar -xzOf ${bundlePath(w)}`, 'docker load -i']);
 });
 
 /* ===================================================================================================================== passo 9 */
@@ -715,10 +711,11 @@ test('revisão do PR #70 (item 4a): com a especificação mudada pelo deploy, s�
   assert.equal((await deploy(resumed)).outcome.exitCode, 0, 'só depois do completed da atualização nova');
 });
 
-test('revisão do PR #70 (item 4a): especificação igual (o mesmo commit de novo): não há atualização a esperar; com as tarefas no id carregado, converge mesmo com o UpdateStatus antigo', async () => {
+test('revisão do PR #70 (item 4a): especificação igual (a tag do commit, sem tarefa Running nela antes do deploy, então sem recusa do mesmo commit): não há atualização a esperar; com as tarefas no id carregado, converge mesmo com o UpdateStatus antigo', async () => {
   const w = world();
   const value = w.trust.toString('ascii').slice(0, -1).split('\n').join(',');
   w.scenario.services.set('gmn_gmn-web', { ...baseService('gmn_gmn-web', `gmn-web:producao-${SHA40}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${value}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+  w.scenario.preDeployTasks = new Map([['gmn_gmn-web', { state: 'Starting 1 second ago' }]]);
   w.scenario.specUnchanged = true;
   w.scenario.updateStates = ['stale-new-image'];
   const r = await deploy(w);
@@ -822,72 +819,55 @@ const sameCommitWeb = (w: World, suffix = ''): void => {
 const callsAfterDeploy = (r: Run): RunRequest[] => r.runner.calls.slice(r.runner.calls.findIndex((call) => call.program === 'docker' && call.args[0] === 'stack' && call.args[1] === 'deploy') + 1);
 const changesTags = (r: Run): boolean => r.runner.called(['load']) || r.runner.called(['tag']) || r.runner.called(['image', 'tag']) || r.runner.called(['image', 'rm']) || r.runner.called(['rmi']);
 
-test('achado de 27/11/2026 + revisão do PR #82 (item 1): web já com a MESMA tag e as tarefas rodando OUTRO id que o do PACOTE ⇒ E_SAME_COMMIT_REDEPLOY (saída 67) ANTES de qualquer docker load (tags intactas), sem stack config, sem stack deploy, sem esperar, sem pendente e sem instalar', async () => {
+test('achado de 27/11/2026 + revisão do PR #82 (rodada 2): web com alguma tarefa Running na tag do commit ⇒ E_SAME_COMMIT_REDEPLOY (saída 67) PELA TAG, qualquer que seja o id da imagem, ANTES de qualquer docker load (tags intactas), sem stack config, sem stack deploy, sem esperar, sem pendente e sem instalar', async () => {
   for (const env of ['producao', 'homologacao'] as const) {
     for (const suffix of ['', `@sha256:${'9'.repeat(64)}`]) {
-      const installed = trustFile([trustLine(testKey(env === 'homologacao' ? 'ensaio-chave-x' : 'chave-prod-x'))]);
-      const w = world({ env, installed });
-      w.trust = trustFile([installed.toString('ascii').trim(), trustLine(w.keys.a)]);
-      sameCommitWeb(w, suffix);
-      w.scenario.runningImageIds = new Map([[`${w.stackName}_gmn-web`, OTHER_IMAGE_ID]]);
-      const r = await deploy(w);
-      refusedWith(r, 'ERRO E_SAME_COMMIT_REDEPLOY');
-      assert.equal(r.outcome.exitCode, 67, `${env}${suffix}`);
-      assert.ok(!changesTags(r), 'nenhum docker load nem troca de tag: a tag local continua na imagem que as tarefas rodam');
-      assert.ok(r.runner.calls.some((call) => call.program === 'tar' && call.args[0] === '-xzOf' && call.args[2] === 'manifest.json'), 'os ids vêm do manifest.json do próprio pacote');
-      assert.ok(!r.runner.called(['stack']), 'nem stack config nem stack deploy');
-      assert.equal(r.clock.slept, 0, 'recusa imediata, sem esperar');
-      assert.ok(!fs.existsSync(pendingPath(w)), 'sem pendente');
-      assert.deepEqual(fs.readFileSync(installedPath(w)), installed, 'a lista instalada fica');
-      assert.ok(fs.existsSync(bundlePath(w)), 'o pacote fica');
+      for (const runningId of [OTHER_IMAGE_ID, undefined]) {
+        const installed = trustFile([trustLine(testKey(env === 'homologacao' ? 'ensaio-chave-x' : 'chave-prod-x'))]);
+        const w = world({ env, installed });
+        w.trust = trustFile([installed.toString('ascii').trim(), trustLine(w.keys.a)]);
+        sameCommitWeb(w, suffix);
+        // sem `runningId`, a tarefa roda exatamente o id que o pacote traria: a recusa é pela tag, incondicional
+        if (runningId !== undefined) w.scenario.runningImageIds = new Map([[`${w.stackName}_gmn-web`, runningId]]);
+        const r = await deploy(w);
+        const label = `${env}${suffix} ${runningId ?? 'mesmo id'}`;
+        refusedWith(r, 'ERRO E_SAME_COMMIT_REDEPLOY');
+        assert.equal(r.outcome.exitCode, 67, label);
+        assert.ok(!changesTags(r), `${label}: nenhum docker load nem troca de tag`);
+        assert.ok(!r.runner.calls.some((call) => call.program === 'gzip' || (call.program === 'tar' && call.args[0] === '-xzOf')), `${label}: decidido antes do passo 9`);
+        assert.ok(!r.runner.called(['inspect']), `${label}: sem comparar ids de imagem`);
+        assert.ok(!r.runner.called(['stack']), 'nem stack config nem stack deploy');
+        assert.equal(r.clock.slept, 0, 'recusa imediata, sem esperar');
+        assert.ok(!fs.existsSync(pendingPath(w)), 'sem pendente');
+        assert.deepEqual(fs.readFileSync(installedPath(w)), installed, 'a lista instalada fica');
+        assert.ok(fs.existsSync(bundlePath(w)), 'o pacote fica');
+      }
     }
   }
 });
 
-test('achado de 27/11/2026: tarefas no id do pacote ⇒ segue e converge (clássico: digest do Config; containerd: o id é um blob do pacote, senão recusa por cautela); tag anterior diferente ⇒ deploy normal; Worker ligado com a mesma tag e outro id ⇒ E_SAME_COMMIT_REDEPLOY sem load', async () => {
-  const same = world();
-  sameCommitWeb(same);
-  const ok = await deploy(same);
-  assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
-  const containerdTag = `producao-${SHA40}`;
-  const manifest = manifestFor(containerdTag);
-  const containerdOk = world();
-  sameCommitWeb(containerdOk);
-  containerdOk.scenario.loadedImages = containerdImages(containerdTag);
-  containerdOk.scenario.listing = `${listingFor(manifest, containerdOk.scenario.configs)}${listLine('-', 900, `blobs/sha256/${CONTAINERD_ID_WEB.slice(7)}`)}\n${listLine('-', 900, `blobs/sha256/${CONTAINERD_ID_WORKER.slice(7)}`)}\n`;
-  containerdOk.scenario.runningImageIds = new Map([['gmn_gmn-web', CONTAINERD_ID_WEB]]);
-  const viaBlob = await deploy(containerdOk);
-  assert.equal(viaBlob.outcome.exitCode, 0, String(viaBlob.outcome.stderr));
-  const containerdUnknown = world();
-  sameCommitWeb(containerdUnknown);
-  containerdUnknown.scenario.loadedImages = containerdImages(containerdTag);
-  containerdUnknown.scenario.runningImageIds = new Map([['gmn_gmn-web', CONTAINERD_ID_WEB]]);
-  const unknown = await deploy(containerdUnknown);
-  refusedWith(unknown, 'ERRO E_SAME_COMMIT_REDEPLOY');
-  assert.ok(!changesTags(unknown));
-  const older = world();
-  older.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
-  older.scenario.runningImageIds = new Map([['gmn_gmn-web', OTHER_IMAGE_ID]]);
-  older.scenario.updateStates = ['stale', 'updating', 'completed'];
-  older.scenario.afterDeploy = () => older.scenario.runningImageIds?.delete('gmn_gmn-web');
-  const normal = await deploy(older);
-  assert.equal(normal.outcome.exitCode, 0, String(normal.outcome.stderr));
+test('revisão do PR #82 (rodada 2): Worker com tarefa Running na tag do commit ⇒ E_SAME_COMMIT_REDEPLOY sem load (mesmo com o web em outra tag); web e Worker em tag anterior ⇒ deploy normal', async () => {
   const worker = world();
   withWorkerReplicas(worker, 1);
-  sameCommitWeb(worker);
+  worker.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
   worker.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:${worker.tag}`, 1));
-  worker.scenario.runningImageIds = new Map([['gmn_gmn-worker', OTHER_IMAGE_ID]]);
   const refused = await deploy(worker);
   refusedWith(refused, 'ERRO E_SAME_COMMIT_REDEPLOY');
   assert.ok(!changesTags(refused) && !stackDeployed(refused));
+  const older = world();
+  withWorkerReplicas(older, 1);
+  older.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+  older.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:producao-${OTHER_SHA40}`, 1));
+  older.scenario.updateStates = ['stale', 'updating', 'completed'];
+  const normal = await deploy(older);
+  assert.equal(normal.outcome.exitCode, 0, String(normal.outcome.stderr));
 });
 
-test('revisão do PR #82 (item 2): só contam tarefas com CurrentState Running E com a ref da tag nova; tarefa em transição (Preparing/Starting), sem contêiner ou ainda na ref anterior não dispara a recusa', async () => {
-  const cases: ReadonlyArray<readonly [string, { state?: string; image?: string; imageId?: string | null }]> = [
-    ['Preparing', { state: 'Preparing 2 seconds ago', imageId: OTHER_IMAGE_ID }],
-    ['Starting', { state: 'Starting 1 second ago', imageId: OTHER_IMAGE_ID }],
-    ['sem contêiner', { imageId: null }],
-    ['ref anterior', { image: `gmn-web:producao-${OTHER_SHA40}`, imageId: OTHER_IMAGE_ID }],
+test('revisão do PR #82 (item 2): só contam tarefas com CurrentState Running E com a ref da tag nova; tarefa em transição (Preparing/Starting) ou ainda na ref anterior não dispara a recusa', async () => {
+  const cases: ReadonlyArray<readonly [string, { state?: string; image?: string }]> = [
+    ['Preparing', { state: 'Preparing 2 seconds ago' }],
+    ['Starting', { state: 'Starting 1 second ago' }],
+    ['ref anterior', { image: `gmn-web:producao-${OTHER_SHA40}` }],
   ];
   for (const [label, task] of cases) {
     const w = world();
