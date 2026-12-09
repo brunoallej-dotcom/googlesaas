@@ -368,7 +368,11 @@ test('§5.6: até o passo 8 o Docker só é CONSULTADO (service inspect, info) e
   for (const call of calls.slice(0, firstLoadStep)) assert.match(call, /^(docker service inspect|docker info|folders-check|tar -tvzf)/, call);
   const listedAt = calls.indexOf(`tar -tvzf ${bundlePath(w)}`);
   assert.ok(listedAt >= 0 && listedAt < calls.findIndex((call) => call.startsWith('docker info')), 'a listagem do pacote vem antes do espaço livre (que usa o total descompactado)');
-  assert.deepEqual(calls.slice(firstLoadStep, firstLoadStep + 3), ['gzip -t ' + bundlePath(w), `tar -xzOf ${bundlePath(w)}`, 'docker load -i']);
+  assert.deepEqual(calls.slice(firstLoadStep, firstLoadStep + 2), ['gzip -t ' + bundlePath(w), `tar -xzOf ${bundlePath(w)}`]);
+  // revisão do PR #82 (item 1): entre o manifest.json e o docker load, só as CONSULTAS da recusa do redeploy do mesmo commit (passo 9a)
+  const loadAt = calls.indexOf('docker load -i');
+  assert.ok(loadAt > firstLoadStep + 2);
+  for (const call of calls.slice(firstLoadStep + 2, loadAt)) assert.match(call, /^docker (service inspect|service ps|inspect --type)/, call);
 });
 
 /* ===================================================================================================================== passo 9 */

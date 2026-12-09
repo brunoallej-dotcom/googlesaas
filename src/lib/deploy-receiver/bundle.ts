@@ -21,6 +21,8 @@ import type { ReceiverDeps } from './ports';
  *       EXATAMENTE a tag esperada nos `RepoTags`, o `Config` lido do pacote (mesmo `tar -xzOf`, com teto) tem o sha256 do próprio nome, e
  *       os `RootFS.Layers` (diff_ids) da imagem carregada são exatamente os `rootfs.diff_ids` desse `Config`.
  *     Qualquer divergência ⇒ `E_DOCKER_LOAD`. Os ids voltam no `OK DEPLOYED` (`sha256:<64 hex>`).
+ * Revisão do PR #82 (item 1): 1 a 3 (`checkBundle`) e 4 (`loadBundle`) são separados, para a recusa do redeploy do mesmo commit decidir ANTES
+ * de qualquer carga, pela identidade das imagens do PACOTE (`isBundleImage`), sem tocar em tag nenhuma.
  */
 
 const GZIP_TEST_TIMEOUT_MS = 15 * 60_000;
@@ -56,11 +58,22 @@ export interface BundleImages {
   readonly workerImageId: string;
 }
 
-/** Uma imagem do `manifest.json`, já conferida: a tag esperada, o caminho do `Config` dentro do tar e o digest dele. */
+/** Uma imagem do `manifest.json`, já conferida: a tag esperada, o caminho do `Config` dentro do tar, o digest dele e as camadas. */
 interface BundleEntry {
   readonly ref: string;
   readonly configPath: string;
   readonly configDigest: string;
+  readonly layers: readonly string[];
+}
+
+/** Passos 9.1 a 9.3 feitos: o pacote, a tag, as duas refs, as imagens do `manifest.json` e a listagem do passo 8. Nada carregado. */
+export interface CheckedBundle {
+  readonly file: string;
+  readonly tag: string;
+  readonly webRef: string;
+  readonly workerRef: string;
+  readonly entries: ReadonlyMap<string, BundleEntry>;
+  readonly listing: BundleListing;
 }
 
 export type LoadVerification = 'config-digest' | 'diff-ids';
@@ -119,7 +132,7 @@ function entryOf(raw: z.infer<typeof ManifestSchema>[number], refs: readonly str
   if (tags.length !== 1 || ref === undefined || !refs.includes(ref) || seen.has(ref) || config === null) throw tagsError('bundle image tags differ from the expected ones');
   // o Config e cada camada são arquivos listados no tar, com os nomes da gramática
   if (!listing.files.has(raw.Config) || raw.Layers.length === 0 || raw.Layers.some((layer) => !LAYER_PATH.test(layer) || !listing.files.has(layer))) throw tagsError('manifest config or layers outside the bundle listing');
-  return { ref, configPath: raw.Config, configDigest: (config[1] ?? config[2]) as string };
+  return { ref, configPath: raw.Config, configDigest: (config[1] ?? config[2]) as string, layers: [...raw.Layers] };
 }
 
 /** Passos 9.1 a 9.3: `gzip -t`, o `manifest.json` e as duas tags esperadas. Nada é carregado. */
@@ -157,12 +170,37 @@ async function verifyLoaded(entry: BundleEntry, bundle: string, deps: ReceiverDe
   return { id: info.Id, verification: 'diff-ids' };
 }
 
-/** Passo 9 inteiro: confere o pacote, carrega e confere as imagens carregadas. */
-export async function loadBundle(bundle: string, listing: BundleListing, env: DeployEnvironment, sha40: string, deps: ReceiverDeps): Promise<BundleImages> {
+/** Passos 9.1 a 9.3: `gzip -t`, o `manifest.json` e as duas tags esperadas. NADA é carregado (nem tag tocada). */
+export async function checkBundle(bundle: string, listing: BundleListing, env: DeployEnvironment, sha40: string, deps: ReceiverDeps): Promise<CheckedBundle> {
   const tag = imageTag(env, sha40);
   const webRef = `gmn-web:${tag}`;
   const workerRef = `gmn-worker:${tag}`;
   const entries = await bundleEntries(bundle, [webRef, workerRef], listing, deps);
+  return { file: bundle, tag, webRef, workerRef, entries, listing };
+}
+
+const IMAGE_ID_HEX = /^sha256:([0-9a-f]{64})$/;
+
+/**
+ * O id de imagem `imageId` (o de um contêiner em execução) é a imagem `ref` do PACOTE, sem carregar nada (revisão do PR #82, item 1):
+ *  - armazenamento clássico: o id é o digest do `Config` dessa imagem no `manifest.json`;
+ *  - containerd: o id é o digest do manifesto (ou índice) da imagem, que o `docker save` grava como blob. Os blobs são endereçados pelo
+ *    conteúdo: se `blobs/sha256/<id>` está na listagem e não é camada nem `Config` de imagem do pacote, é a mesma imagem.
+ * Na dúvida, `false` (a recusa é o lado seguro: o responsável faz um commit novo).
+ */
+export function isBundleImage(checked: CheckedBundle, ref: string, imageId: string): boolean {
+  const entry = checked.entries.get(ref);
+  const hex = IMAGE_ID_HEX.exec(imageId)?.[1];
+  if (entry === undefined || hex === undefined) return false;
+  if (hex === entry.configDigest) return true;
+  const blob = `blobs/sha256/${hex}`;
+  const entries = [...checked.entries.values()];
+  return checked.listing.files.has(blob) && !entries.some((other) => other.configDigest === hex || other.layers.includes(blob));
+}
+
+/** Passo 9.4: `docker load` do pacote já conferido e conferência das imagens carregadas. */
+export async function loadBundle(checked: CheckedBundle, deps: ReceiverDeps): Promise<BundleImages> {
+  const { file: bundle, tag, webRef, workerRef, entries } = checked;
   const load = await runProgram({ program: 'docker', args: ['load', '-i', bundle], env: { PATH: deps.childPath }, timeoutMs: LOAD_TIMEOUT_MS, maxOutputBytes: LOAD_MAX_OUTPUT, logStdout: true, label: 'docker load' }, deps);
   if (load.exitCode !== 0 || load.timedOut || load.overflow) throw loadError('docker load failed');
   const web = await verifyLoaded(entries.get(webRef) as BundleEntry, bundle, deps);

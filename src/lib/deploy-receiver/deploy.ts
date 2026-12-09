@@ -1,8 +1,8 @@
 import nodePath from 'node:path';
 import type { ReceiverConfig } from './args';
-import { listBundle, loadBundle } from './bundle';
+import { checkBundle, isBundleImage, listBundle, loadBundle } from './bundle';
 import { ReceiverError } from './codes';
-import { refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
+import { deadlineIn, POST_DEPLOY_BUDGET_MS, refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
 import { dockerRootDir, inspectService, runProgram } from './docker';
 import type { DeployCommand } from './grammar';
 import { checkHostConfig, isUnderPrefix, MAX_HOST_VARS_BYTES, parseHostVarsFile, type HostConfig } from './host-vars';
@@ -150,17 +150,21 @@ export async function runDeploy(command: DeployCommand, config: ReceiverConfig, 
   await checkWorkerDrift(config, host, deps); // 7
   const listing = await listBundle(bundle.file, deps); // 8: membros do pacote, sem carregar nada
   await checkDisk(listing.uncompressedBytes, deps); // 8
-  const images = await loadBundle(bundle.file, listing, config.env, command.sha40, deps); // 9
+  const checked = await checkBundle(bundle.file, listing, config.env, command.sha40, deps); // 9.1 a 9.3: nada carregado
   const webService = `${config.stackName}_gmn-web`;
-  const web = await inspectService(webService, 'E_INTERNAL', deps);
-  const worker = await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps);
-  await refuseSameCommitRedeploy([{ service: web, ref: images.webRef, imageId: images.webImageId }, { service: worker, ref: images.workerRef, imageId: images.workerImageId }], deps); // 9a
-  const before = snapshotOf(web);
+  const redeployTargets = [
+    { service: await inspectService(webService, 'E_INTERNAL', deps), ref: checked.webRef },
+    { service: await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps), ref: checked.workerRef },
+  ];
+  await refuseSameCommitRedeploy(redeployTargets, (ref, imageId) => isBundleImage(checked, ref, imageId), deps); // 9a: ANTES de qualquer carga
+  const images = await loadBundle(checked, deps); // 9.4
+  const before = snapshotOf(await inspectService(webService, 'E_INTERNAL', deps));
   const env = stackEnvironment(host, stack, images.tag, trust.value, deps.childPath);
   // a lista nova fica PENDENTE antes do stack deploy (o serviço pode rodar com ela mesmo se o deploy falhar depois); promovida no passo 14
   await configureAndDeploy(config, stack, env, () => writePendingTrustList(trust, config.stateDir, deps), deps); // 10, 11
-  await waitForConvergence(webService, images.webRef, images.webImageId, before, deps); // 12
-  await runPostdeployChecks({ stackName: config.stackName, env: config.env, webRef: images.webRef, workerRef: images.workerRef, webImageId: images.webImageId, workerImageId: images.workerImageId, workerReplicas: host.workerReplicas, trustValue: trust.value }, deps); // 13
+  const postDeploy = deadlineIn(deps.clock, POST_DEPLOY_BUDGET_MS); // um orçamento para 12 e a espera do redis do 13 (revisão do PR #82)
+  await waitForConvergence(webService, images.webRef, images.webImageId, before, postDeploy, deps); // 12
+  await runPostdeployChecks({ stackName: config.stackName, env: config.env, webRef: images.webRef, workerRef: images.workerRef, webImageId: images.webImageId, workerImageId: images.workerImageId, workerReplicas: host.workerReplicas, trustValue: trust.value }, postDeploy, deps); // 13
   const installedSha256 = await installTrustList(trust, config.stateDir, deps); // 14
   await deps.fs.unlink(bundle.file).catch(() => deps.log.write('deploy.bundle_unlink_failed'));
   deps.log.write('deploy.done', { tag: images.tag, stackSha256: command.stackSha256, overlaySha256: command.overlaySha256, trustInstalledSha256: installedSha256 });

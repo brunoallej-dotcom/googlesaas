@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ReceiverError, type PostdeployCheckId } from './codes';
-import { CONVERGE_POLL_MS, CONVERGE_TIMEOUT_MS, isImageRef } from './converge';
-import { dockerQuery, inspectService, parseJsonLines, parseJsonWith, runningTasks, ServiceSchema, taskImageId, type ServiceInfo } from './docker';
+import { CONVERGE_POLL_MS, isImageRef, queryTimeoutWithin, type Deadline } from './converge';
+import { dockerQuery, inspectService, parseJsonLines, parseJsonWith, QUERY_TIMEOUT_MS, runningTasks, ServiceSchema, taskImageId, type QueryTimeout, type ServiceInfo } from './docker';
 import type { DeployEnvironment } from './grammar';
 import type { ReceiverDeps } from './ports';
 
@@ -15,9 +15,10 @@ import type { ReceiverDeps } from './ports';
  * Uma consulta que falha reprova a verificação que dependia dela.
  *
  * Achado de 27/11/2026 (corrida da PD-02): o passo 12 espera só o web; um redis recém-criado (primeiro deploy) ou com a especificação trocada
- * pode ainda não estar 1/1. Antes das verificações, o receptor espera (relógio injetado, mesmo prazo de 10 min e mesma consulta de 5 s do passo
- * 12, relógio monotônico) o redis ficar 1/1. Vencido o prazo, as verificações rodam como sempre e reprovam na PD-02 (ou antes, na PD-01): a
- * espera não pula nem afrouxa nenhuma delas.
+ * pode ainda não estar 1/1. Antes das verificações, o receptor espera (relógio injetado e monotônico, consulta a cada 5 s) o redis ficar 1/1,
+ * dentro do que resta do orçamento ÚNICO da fase pós-deploy (12 min com a convergência do web, revisão do PR #82); o relógio é conferido antes
+ * de cada consulta e o prazo dela é ≤ o que resta. Vencido o orçamento, as verificações rodam como sempre e reprovam na PD-02 (ou antes, na
+ * PD-01): a espera não pula nem afrouxa nenhuma delas.
  */
 
 export const TRUST_KEYS_ENV = 'GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS';
@@ -43,8 +44,8 @@ type ListedService = z.infer<typeof ListedServiceSchema>;
 
 const fail = (id: PostdeployCheckId, note: string): ReceiverError => new ReceiverError('E_POSTDEPLOY_CHECK', id, note);
 
-async function stackServices(stackName: string, deps: ReceiverDeps): Promise<readonly ListedService[]> {
-  const raw = await dockerQuery(['service', 'ls', '--filter', `label=com.docker.stack.namespace=${stackName}`, '--format', '{{json .}}'], 'docker service ls', 'E_POSTDEPLOY_CHECK', deps);
+async function stackServices(stackName: string, deps: ReceiverDeps, timeout: QueryTimeout = QUERY_TIMEOUT_MS): Promise<readonly ListedService[]> {
+  const raw = await dockerQuery(['service', 'ls', '--filter', `label=com.docker.stack.namespace=${stackName}`, '--format', '{{json .}}'], 'docker service ls', 'E_POSTDEPLOY_CHECK', deps, timeout);
   return parseJsonLines(raw, ListedServiceSchema, 'E_POSTDEPLOY_CHECK', 'docker service ls');
 }
 
@@ -57,29 +58,32 @@ function checkReplicas(services: readonly ListedService[], name: string, wanted:
   if (!hasReplicas(services, name, wanted)) throw fail(id, `${name} replicas`);
 }
 
-export const REDIS_READY_TIMEOUT_MS = CONVERGE_TIMEOUT_MS;
 export const REDIS_READY_POLL_MS = CONVERGE_POLL_MS;
 
-async function redisReady(stackName: string, deps: ReceiverDeps): Promise<boolean> {
+async function redisReady(stackName: string, deps: ReceiverDeps, timeout: QueryTimeout): Promise<boolean> {
   try {
-    return hasReplicas(await stackServices(stackName, deps), `${stackName}_gmn-redis`, 1);
+    return hasReplicas(await stackServices(stackName, deps, timeout), `${stackName}_gmn-redis`, 1);
   } catch (error) {
     deps.log.write('postdeploy.redis_query_failed', { note: error instanceof ReceiverError ? error.logNote : 'unexpected' });
     return false;
   }
 }
 
-/** Espera o redis ficar 1/1 por até 10 min (consulta já; depois a cada 5 s). Nunca lança: vencido o prazo, a PD-02 reprova em seguida. */
-export async function waitForRedis(stackName: string, deps: ReceiverDeps): Promise<void> {
-  const deadline = deps.clock.monotonicMs() + REDIS_READY_TIMEOUT_MS;
-  while (!(await redisReady(stackName, deps))) {
-    if (deps.clock.monotonicMs() >= deadline) {
-      deps.log.write('postdeploy.redis_wait_timeout');
+/**
+ * Espera o redis ficar 1/1 dentro de `deadline` (consulta já; depois a cada 5 s). O relógio é conferido antes de cada consulta e o prazo dela
+ * é ≤ o que resta. Nunca lança: vencido o orçamento, a PD-02 reprova em seguida.
+ */
+export async function waitForRedis(stackName: string, deadline: Deadline, deps: ReceiverDeps): Promise<void> {
+  const timeout = queryTimeoutWithin(deadline);
+  while (deadline.remainingMs() > 0) {
+    if (await redisReady(stackName, deps, timeout)) {
+      deps.log.write('postdeploy.redis_ready');
       return;
     }
-    await deps.clock.sleep(REDIS_READY_POLL_MS);
+    if (deadline.remainingMs() <= 0) break;
+    await deps.clock.sleep(Math.min(REDIS_READY_POLL_MS, deadline.remainingMs()));
   }
-  deps.log.write('postdeploy.redis_ready');
+  deps.log.write('postdeploy.redis_wait_timeout');
 }
 
 const hasPorts = (ports: readonly unknown[] | null | undefined): boolean => (ports ?? []).length > 0;
@@ -134,9 +138,9 @@ async function withCheck<T>(id: PostdeployCheckId, action: () => Promise<T>): Pr
   }
 }
 
-/** A espera do redis e PD-01 a PD-08, na ordem. */
-export async function runPostdeployChecks(input: PostdeployInput, deps: ReceiverDeps): Promise<void> {
-  await waitForRedis(input.stackName, deps);
+/** A espera do redis (no que resta de `deadline`) e PD-01 a PD-08, na ordem. */
+export async function runPostdeployChecks(input: PostdeployInput, deadline: Deadline, deps: ReceiverDeps): Promise<void> {
+  await waitForRedis(input.stackName, deadline, deps);
   const services = await withCheck('PD-01', () => stackServices(input.stackName, deps));
   checkReplicas(services, `${input.stackName}_gmn-web`, 1, 'PD-01');
   checkReplicas(services, `${input.stackName}_gmn-redis`, 1, 'PD-02');
