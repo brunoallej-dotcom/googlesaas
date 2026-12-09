@@ -312,7 +312,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 - **G1.c concluída (23/11/2026):** aceite formal escrito do 403 no piloto (spec dos portões §5.2.4). O aceite do piloto (§10.2, condição 4) continua separado, na hora do deploy do piloto.
 - **Decisões do manager (delegação da W5, D15, e dos portões):** o ensaio W5.3 pode usar entrega manual do manifesto como desvio declarado, e o canal pelo CI é re-ensaiado na G2 antes de produção; conferência do livro de manifestos antes de cada sessão e no mínimo trimestral; coleta SIMULADA só em homologação (D15.8); dependência `pg` aceita com versão exata; chaves de ensaio só com o prefixo `ensaio-`; a resposta paga nunca é descartada (quarentena, nunca uma auditoria de resgate); a corrida feita pelo próprio dono da pasta (registros da reconciliação, quarentena) fica como limite declarado, sem reproduzir `openat`.
 - **P9.3b mesclada (#72) e P9.5 em revisão (23/11/2026):** receptor de manifestos com segunda verificação `v2` no host e gravação exclusiva com `fsync`; e os jobs `seals-verify` (sem segredo: o `seals-check` sobre o push e S-03 a S-08 em toda a árvore do ambiente) e `seals-deliver` (ambiente protegido, só git, sha256sum e ssh, `NOT_MAIN_HEAD` antes do primeiro `put`, um `put` por arquivo, para no primeiro erro; o resumo mostra `ALREADY_PRESENT` como "conteúdo idêntico já presente"). Com a P9.5, o código do P-9 está completo; o canal passa a valer depois das ações do responsável (runbook §8).
-- **Com o responsável:** depois da P9.4, as ações H-01 a H-10 do roteiro de deploy pelo CI (ambiente `homologacao` no GitHub, chaves, usuários restritos, pastas, secrets e DNS da pilha `gmn-hml`); terminar o PG-G08 do laboratório da VPS (§5 direto, §6, §7); definir as senhas e os secrets da guarda e começar a rotina da reconciliação (`producao-g1b-runbook-guarda.md`); trocar o domínio real no arquivo de ambiente de exemplo; a W6 roda depois do ensaio.
+- **Com o responsável:** ~~as ações H-01 a H-10 do roteiro de deploy pelo CI~~ **feitas em 23 e 27/11/2026** (rodada seguinte); ~~terminar o PG-G08 do laboratório da VPS (§5 direto, §6, §7)~~ **concluído em 09/12/2026** (#83: §5 direto e pooler com TLS ok; §6 latência máxima do escritor 1003 ms e do leitor 953 ms; §7 a VPS tem IPv6; host escolhido: pooler em modo sessão). Ainda falta: definir as senhas e os secrets da guarda e começar a rotina da reconciliação (`producao-g1b-runbook-guarda.md`); trocar o domínio real no arquivo de ambiente de exemplo; a W6 roda depois do ensaio.
 
 ## Rodada de 23 e 27/11/2026 — preparação da homologação (H-01 a H-10) e primeiros deploys pelo CI (Claude como manager)
 
@@ -344,6 +344,22 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 - **A seguir:** deploy de homologação num commit novo; P9-H06 e `VERIFICACAO-POS-DEPLOY.md` com a stack `gmn-hml`; §5 a §7 do PG-G08 a
   partir da VPS; W5.3 (ensaio) e G2.
 
+## Rodada de 09/12/2026 — PG-G08 da VPS e início do ensaio W5.3 (Claude como manager)
+
+- **Laboratório reativado:** o projeto do laboratório estava pausado por inatividade (plano gratuito) e voltou pelo painel, com papéis,
+  senhas e dados preservados.
+- **PG-G08 completo** (#83): §5 direto e pooler com TLS ok, §6 latência máxima do escritor 1003 ms e do leitor 953 ms (prazo de 3 s
+  confirmado), §7 com a VPS tendo IPv6; host escolhido: pooler em modo sessão.
+- **Kit do ensaio** (#84): §8.5 do runbook de deploy pelo CI (pasta da auditoria antes do `ENROLL`, coleta SIMULADA com a imagem do
+  Worker, entrega do manifesto pelo canal do CI; D-01 não se aplica) e a estação WSL do responsável como desvio declarado D-03.
+- **Chave de ensaio `ensaio-w5-20261209`** gerada offline na estação WSL (D-03), com PBKDF2-HMAC-SHA256, 600 000 iterações e
+  AES-256-CBC, por causa do **achado A-01**: o scrypt N = 2^17 do runbook passa do limite padrão de 32 MiB do scrypt no OpenSSL, na
+  geração e na decifragem pelo `sign`. O runbook do custodiante §4.1, §4.3 e §4.4 passou a fixar o PBKDF2 (PR desta correção);
+  o código do `sign` não muda.
+- **Lista de confiança da homologação** com a chave do ensaio: PR #85 (aberto). **Receptor de deploy** (PD-02 com espera e redeploy do
+  mesmo commit): PR #82 em revisão.
+- **Próximo:** merge do #82 e do #85, reinstalação do receptor (H-04) pelo responsável, deploy de homologação, AUD, `ENROLL` e coleta.
+
 ## Roadmap P1 (espelho de `docs/plan/implementation-waves.md`, que é a fonte da verdade)
 
 | Onda | Entrega | Status |
@@ -355,7 +371,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 | R1 | Confirmação de resultados pelo livro (ADR-0002) | ✅ R1.1–R1.6 mergeadas (#39, #41, #45, #46, #49 e o PR da R1.6); portão da R1 satisfeito no código |
 | R2 | Proveniência registrada no resultado (portão antes do primeiro resultado de produção) | ✅ R2.1 (#55) e R2.2 (#57) |
 | W4 | CLI `sign` (manifesto `v2`) | ✅ W4.1–W4.6 mergeadas (#38, #40, #42, #44, #48, #50); artefato único reproduzível, conferido no CI sob `--permission` |
-| W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); W5.3 (ensaio) aguarda a pilha de homologação |
+| W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); pilha de homologação no ar; W5.3 (ensaio) em execução desde 09/12/2026 |
 | W6 | Coleta LIVE nova da AUD-001 (autorização escrita específica) | ⬜ |
 
 ## Roadmap dos portões de produção fora do P1 (espelho da mesma fonte)
@@ -364,7 +380,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 |---|---|---|
 | G0 | Decisões Q1–Q12, ADR-0003, modelo de ameaças, números do contrato da guarda | ✅ 20/11/2026 (D-G0-1 a D-G0-12) |
 | G1.a | Volumes, segredos, chave de log, exportação dos logs e backups | ✅ #54 |
-| G1.b | Guarda no Supabase (adaptador, contrato R6-10, migração proposta, reconciliação, runbook) | ✅ no código: G1.b.1 (#56), G1.b.2a (#61), G1.b.2b (#64); com o responsável: laboratório, PG-G08, secrets e rotina da reconciliação |
+| G1.b | Guarda no Supabase (adaptador, contrato R6-10, migração proposta, reconciliação, runbook) | ✅ no código: G1.b.1 (#56), G1.b.2a (#61), G1.b.2b (#64); laboratório e PG-G08 concluídos (PG-G08 da VPS em 09/12/2026, #83); com o responsável: secrets e rotina da reconciliação |
 | G1.c | Papel administrativo: só o aceite formal do 403 (Q6 = 3) | ✅ aceite formal em 23/11/2026 |
 | P-9 | Deploy pelo CI e canal de manifestos (P9.1–P9.5; spec `ci-deploy-and-seal-delivery.md`) | 🟡 código completo (P9.1 #66, P9.2 #68, P9.4 #69, P9.3a #70, P9.3b #72, P9.5 #74); H-01 a H-10 feitos em 23 e 27/11 (correções #75, #76, #77); stack `gmn-hml` de pé; falta um deploy aceito pelo receptor de ponta a ponta e a primeira entrega em homologação (runbook §2 e §8) |
 | G2 | Ensaio em homologação (16 ensaios, 2 atestações), depois do relatório da W5 | ⬜ |
