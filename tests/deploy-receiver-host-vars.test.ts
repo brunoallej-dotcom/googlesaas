@@ -7,7 +7,7 @@ import test from 'node:test';
 import { HOST_CONFIG_NAMES, ReceiverError } from '../src/lib/deploy-receiver/codes';
 import { bindSources, interpolate, interpolatedNames } from '../src/lib/deploy-receiver/stack-files';
 import { canonicalSupabaseOrigin, supabaseFp12 } from '../src/lib/deploy-receiver/supabase';
-import { checkHostConfig, DATA_FOLDER_NAMES, FORBIDDEN_EVERYWHERE, FORBIDDEN_IN_PRODUCTION, MAX_HOST_VARS_BYTES, parseHostVarsFile, REQUIRED_NON_EMPTY } from '../src/lib/deploy-receiver/host-vars';
+import { checkHostConfig, DATA_FOLDER_NAMES, FORBIDDEN_EVERYWHERE, FORBIDDEN_IN_PRODUCTION, MAX_HOST_VARS_BYTES, MAX_WORKER_REPLICAS, parseHostVarsFile, REQUIRED_NON_EMPTY } from '../src/lib/deploy-receiver/host-vars';
 
 /*
  * P9.3a — parser ESTRITO do arquivo de variáveis do host e regras do passo 4 (spec §5.6; P9-D04). Puro: bytes de entrada. Todo valor usado aqui é
@@ -118,6 +118,21 @@ test('P9-D04 regras: obrigatórias ausentes ou vazias, pasta não absoluta, rép
   assert.deepEqual(refusal(() => parseAndCheck(file(relative))), { code: 'E_HOST_CONFIG', detail: 'GMN_RAIZ_DADOS_LIVRO' });
   for (const value of ['-1', '01', 'um', '100', ' 1']) assert.deepEqual(refusal(() => parseAndCheck(file([...baseLines('producao'), `GMN_WORKER_REPLICAS=${value}`]))), { code: 'E_HOST_CONFIG', detail: 'GMN_WORKER_REPLICAS' }, value);
   assert.equal(parseAndCheck(file([...baseLines('producao'), 'GMN_WORKER_REPLICAS=1'])).workerReplicas, 1, 'produção pode ter o Worker ligado (o receptor só confere o desvio)');
+  // revisão do PR #82 (rodada 4): teto de réplicas do Worker = o que o orçamento do passo do receptor no deploy.yml cobre
+  assert.equal(MAX_WORKER_REPLICAS, 4);
+  assert.equal(parseAndCheck(file([...baseLines('producao'), `GMN_WORKER_REPLICAS=${MAX_WORKER_REPLICAS}`])).workerReplicas, MAX_WORKER_REPLICAS, 'o teto passa');
+  for (const value of [String(MAX_WORKER_REPLICAS + 1), '10', '99']) {
+    const error = (() => {
+      try {
+        parseAndCheck(file([...baseLines('producao'), `GMN_WORKER_REPLICAS=${value}`]));
+      } catch (caught) {
+        return caught;
+      }
+      return null;
+    })();
+    assert.ok(error instanceof ReceiverError && error.code === 'E_HOST_CONFIG' && error.detail === 'GMN_WORKER_REPLICAS', `${value} acima do teto`);
+    assert.match(String(error.logNote), /ABOVE_MAX_WORKER_REPLICAS/, 'o log local diz o motivo');
+  }
   assert.deepEqual(refusal(() => parseAndCheck(file([...baseLines('producao'), 'GMN_DATA_ROOT=relativo']))), { code: 'E_HOST_CONFIG', detail: 'GMN_DATA_ROOT' });
 });
 

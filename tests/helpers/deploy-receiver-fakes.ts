@@ -138,10 +138,12 @@ export interface DockerScenario {
    */
   redisNotReadyLs?: number;
   /**
-   * Tarefa de cada serviço ANTES do `stack deploy` (serviço → ajustes): `state` = `CurrentState` (ex.: `Preparing …`) e `image` = a ref da
-   * tarefa. Depois do deploy, o comportamento normal.
+   * Tarefa de cada serviço ANTES do `stack deploy` (serviço → ajustes): `state` = `CurrentState` (ex.: `Preparing …`), `desired` =
+   * `DesiredState` (ex.: `Shutdown`) e `image` = a ref da tarefa. Depois do deploy, o comportamento normal.
    */
-  preDeployTasks?: Map<string, { state?: string; image?: string }>;
+  preDeployTasks?: Map<string, { state?: string; desired?: string; image?: string }>;
+  /** Tarefas em execução A MAIS que as réplicas, depois do `stack deploy` (serviço → quantas). */
+  extraRunningTasks?: Map<string, number>;
 }
 
 /** O que um `docker stack config|deploy` recebeu: os `-c` e os bytes de cada um NO MOMENTO da chamada. */
@@ -310,14 +312,20 @@ export class FakeRunner implements ProcessRunner {
   private tasks(name: string): RunResult {
     const service = this.scenario.services.get(name);
     if (!service) return result(1, '', 'no such service');
-    if ((service.Spec.Mode.Replicated?.Replicas ?? 0) === 0) return result(0, '');
+    if ((service.Spec.Mode.Replicated?.Replicas ?? 0) === 0 && (this.deployed || !this.scenario.preDeployTasks?.has(name))) return result(0, '');
     const isWeb = name === `${this.stackName}_gmn-web`;
     const fresh = !isWeb || ['completed', 'none', 'stale-new-image', 'updating-new-image'].includes(this.lastState);
     const image = fresh ? service.Spec.TaskTemplate.ContainerSpec.Image : this.oldWebImage;
-    const id = `t${sha256(name).slice(0, 24)}`;
     const override = this.deployed ? undefined : this.scenario.preDeployTasks?.get(name);
-    this.taskImages.set(id, fresh ? (this.scenario.runningImageIds?.get(name) ?? this.scenario.loadedImages.get(image)?.Id ?? OLD_IMAGE_ID) : OLD_IMAGE_ID);
-    return result(0, `${JSON.stringify({ ID: id, Image: override?.image ?? image, CurrentState: override?.state ?? 'Running 3 seconds ago', DesiredState: 'Running' })}\n`);
+    const replicas = service.Spec.Mode.Replicated?.Replicas ?? 0;
+    const count = override !== undefined ? 1 : replicas + (this.deployed ? (this.scenario.extraRunningTasks?.get(name) ?? 0) : 0);
+    const lines: string[] = [];
+    for (let index = 0; index < count; index += 1) {
+      const id = `t${sha256(name).slice(0, 20)}${String(index).padStart(4, '0')}`;
+      this.taskImages.set(id, fresh ? (this.scenario.runningImageIds?.get(name) ?? this.scenario.loadedImages.get(image)?.Id ?? OLD_IMAGE_ID) : OLD_IMAGE_ID);
+      lines.push(JSON.stringify({ ID: id, Image: override?.image ?? image, CurrentState: override?.state ?? 'Running 3 seconds ago', DesiredState: override?.desired ?? 'Running' }));
+    }
+    return result(0, `${lines.join('\n')}\n`);
   }
 
   /** `docker inspect --type task|container --format … <id>`: tarefa ⇒ contêiner ⇒ id da imagem do contêiner. */
