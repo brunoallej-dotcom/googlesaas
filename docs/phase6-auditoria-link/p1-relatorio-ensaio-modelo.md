@@ -33,11 +33,12 @@
 | # | Pré-condição | Situação | Evidência |
 |---|---|---|---|
 | PC-1 | Pilha de homologação isolada pronta, sem dados reais nem Serper, com as pastas da Fase 6 e o volume de manifestos `:ro` no web | `<SIM/NÃO>` | `<…>` |
-| PC-2 | Fatias W5.2a (D15.6(d) e, para o S-16, o `close-key` sob `--permission` com a linha larga) e W5.2b (coleta SIMULADA, spec §5.7) na `main`. O canal de entrega pelo CI **não** é pré-condição: o ensaio usa entrega manual (§5, desvio D-01) | `<SIM/NÃO>` | `<PR>` |
+| PC-2 | Fatias W5.2a (D15.6(d) e, para o S-16, o `close-key` sob `--permission` com a linha larga) e W5.2b (coleta SIMULADA, spec §5.7) na `main`. E a P9.5 (entrega dos manifestos pelo CI, PR #74) na `main`: o ensaio entrega pelo canal (S-11), e o desvio D-01 não se aplica (spec `docs/specs/ci-deploy-and-seal-delivery.md` §10.2, item 3) | `<SIM/NÃO>` | `<PR>` |
 | PC-3 | Estação conforme o runbook do custodiante §1 (E1–E8), sem rede durante a assinatura | `<SIM/NÃO>` | linha da sessão no livro |
 | PC-4 | Nenhum ensaio da G2 rodando na mesma pilha | `<SIM/NÃO>` | `<…>` |
 | PC-5 | O web da pilha de homologação roda com `GMN_LINK_AUDIT_HOMOLOGATION=1` (exatamente `1`), exigido pelo S-12 e pelo S-13: sem a trava, a lista de chaves com a chave `ensaio-…` é recusada inteira e a evidência simulada bloqueia a finalização; **nunca em produção** (a `stack.yml` de produção não declara a variável, e isso é testado) | `<SIM/NÃO>` | `<rótulo da configuração da pilha>` |
 | PC-6 | A imagem do Worker do commit implantado está no host (`gmn-worker:homologacao-<SHA40>`, carregada por todo deploy mesmo com o Worker em 0 réplicas), para a coleta do S-02 (runbook do deploy §8.5, passo 4) | `<SIM/NÃO>` | `<SHA40>`; id da imagem |
+| PC-7 | O canal de entrega de homologação está pronto: os itens do runbook do deploy `deploy/hostinger/RUNBOOK-DEPLOY-PELO-CI.md` §8.1 (segredo `GMN_SEALS_SSH_KEY` do ambiente `homologacao`, receptor de manifestos e *wrapper* conferidos, usuário `gmn-hml-seals`, pasta de manifestos `gmn-hml-seals:10001 2750`, lista instalada = a do commit) | `<SIM/NÃO>` | linha do resumo do último deploy |
 
 ## 2. Verificação de entrada (nota 6 da R2.1, `docs/plan/implementation-waves.md`)
 
@@ -72,10 +73,10 @@ hash, campo da vista). Um passo que falha para o ensaio; a falha e a correção 
 | S-05 | Aceite de risco de ensaio e `approval.json` | modelo do dossiê §3; conferente §4 | `approvedBy` = `CUST-01`; `riskAcceptance` com o hash do aceite de ensaio; `packageSha256` = o do pacote SIMULADO (com a marca); o aceite de ensaio cita que o `sign` vai rodar com `--simulated` | `<…>` | `<SHA256_DO_ACEITE>` |
 | S-06 | Chave descartável gerada e cifrada, com id `ensaio-…` | runbook do custodiante §4.3 | arquivo `0600` em pasta `0700`; pública anotada; `<KEY_ID_ENSAIO>` começa por `ensaio-` (o `sign --simulated` só aceita esse prefixo, e o `sign` real o recusa) | `<…>` | `<KEY_ID_ENSAIO>:<PUBLICA>` |
 | S-07 | Perfil do KDF conferido | runbook do custodiante §4.4 (`asn1parse` filtrado) | PBES2, id-scrypt, N = 0x020000, r = 8, p = 1, aes-256-cbc (colar só as linhas de OID e INTEGER; se a forma divergir da tabela do runbook, registrar e corrigir o runbook) | `<…>` | `<linhas>` |
-| S-08 | Lista de chaves da homologação com a chave do ensaio `active` e deploy da homologação | `onda6c-runbook-chaves.md` §4 | `<KEY_ID_ENSAIO>:<PUBLICA>:active` na pilha (aceita só porque o web tem a trava, PC-5; em produção, uma lista com id `ensaio-` é recusada inteira) | `<…>` | `<…>` |
+| S-08 | Lista de chaves da homologação com a chave do ensaio `active` e deploy da homologação | PR **só da lista** `link-audit-seals/homologacao/trust-keys.txt`, merge e deploy pelo workflow (runbook do deploy §8.2, passo 1; `onda6c-runbook-chaves.md` §4) | `<KEY_ID_ENSAIO>:<PUBLICA>:active` na pilha, com o sha256 da lista instalada no resumo do deploy = o do arquivo do commit (aceita só porque o web tem a trava, PC-5; em produção, uma lista com id `ensaio-` é recusada inteira) | `<…>` | `<run_id>`; `<SHA256_DA_LISTA>` |
 | S-09 | Artefato conferido | custodiante §2 (`namei -m`, `stat`, `sha256sum -c`) | `link-audit-sign.cjs: OK`; `444`; nenhuma pasta com escrita de terceiros | `<…>` | `<…>` |
 | S-10 | `sign` pelo artefato, sem rede, **com `--simulated`** | custodiante §3 (linha exata, mais `--simulated` no fim das opções do `sign`; quadro do ensaio no §3) | a tela da confirmação mostra "ATENÇÃO: SIMULADA — ensaio" antes da digitação; saída 0; recibo `{"ok":true…}` com `seq` 1, `roleException: true`, `requiresLaterReview: true`, `artifactSha256` = o conferido. Controle negativo (recomendado, antes): a mesma linha sem `--simulated` sai 3 com `SIGN_SIMULATED_PACKAGE`, sem pedir a confirmação nem a frase | `<…>` | `<SEAL_SHA256>` |
-| S-11 | Entrega **manual** na homologação (desvio declarado D-01) | `p1-canal-de-entrega-manifestos.md` §6 item 1 | só os bytes do manifesto, criação exclusiva no volume da pilha (nada sobrescrito), `sha256sum` antes e depois iguais ao do livro; quem fez e quando | `<…>` | `<SHA256 antes/depois>` |
+| S-11 | Entrega **pelo canal do CI** na homologação (P9.5) | runbook do deploy §8.2, passos 2 a 5; runbook do custodiante §6.2 | PR só com `link-audit-seals/homologacao/seals/<AUDITORIA_DO_ENSAIO>/seal-0001.json`, os bytes exatos saídos da estação; check `seals (append-only, v2)` verde; merge; `seals-verify` com `["homologacao"]` em "ambientes a entregar"; `seals-deliver` aprovado no ambiente `homologacao`; resumo com `WRITTEN`; sha256 do resumo = o do livro; linhas da verificação e da entrega no livro (`p1-livro-de-manifestos.md` §2.1). Nenhuma cópia manual na pasta de manifestos | `<…>` | `<run_id>`; `<SHA256 no resumo e no livro>` |
 | S-12 | Verificador `v2` no servidor (exige PC-5) | prévia: `GET /api/link-audit/scoring/{auditId}`, proveniência e bloqueios | status `AUTHENTICATED` (lista da pilha, `[2]`); bloqueio `SIMULATED_EVIDENCE` com severidade `WARNING` ("SIMULADA — ensaio"). Se vier `BLOCKING`, o web está sem a trava: parar e corrigir a PC-5 | `<…>` | `<…>` |
 | S-13 | Finalização (exige PC-5) | interface (I5) ou `POST /api/link-audit/scoring/{auditId}/finalize` com `{expectedHead, expectedInputSha256}` da prévia | resultado gravado (o mapeador real dá INCONCLUSIVO, D-G0-10). Sem a trava no web, a resposta correta é `NOT_FINALIZABLE` com `SIMULATED_EVIDENCE` `BLOCKING` (é o comportamento de produção) | `<…>` | `<runSeq>` |
 | S-14 | Resultado confirmado pelo livro (`RUN_CONFIRMED`) | `GET /api/link-audit/scoring/{auditId}/results` e `GET /api/link-audit/decisions/{auditId}` | leitura pelo livro (`confirmation: "LEDGER"`), o resultado entre os **confirmados** e nenhum pendente (na leitura pelo livro, confirmado = hash conferido contra o `RUN_CONFIRMED`, `src/lib/link-audit-scoring-runs/results.ts:493`) e `ledger.runs.open: null` | `<…>` | `<…>` |
@@ -89,22 +90,25 @@ hash, campo da vista). Um passo que falha para o ensaio; a falha e a correção 
 |---|---|---|---|
 | AT-W5-01 | Nada em produção: nenhum deploy, secret, lista de chaves, volume ou dado de produção foi tocado | `<…>` | `<…>` |
 | AT-W5-02 | A chave do ensaio foi destruída e o fato está registrado no livro (data, método, estado `revoked` na pilha) | `<…>` | `<…>` |
-| AT-W5-03 | O fluxo `export` → aprovação → `sign` → entrega → verificador `v2` `AUTHENTICATED` → resultado confirmado com `RUN_CONFIRMED` foi observado de ponta a ponta (S-03 a S-14), com a entrega manual do desvio D-01 | `<…>` | `<…>` |
+| AT-W5-03 | O fluxo `export` → aprovação → `sign` → entrega → verificador `v2` `AUTHENTICATED` → resultado confirmado com `RUN_CONFIRMED` foi observado de ponta a ponta (S-03 a S-14), com a entrega pelo canal do CI (S-11) | `<…>` | `<…>` |
 | AT-W5-04 | Verificação de entrada da nota 6 da R2.1 feita e registrada (§2) | `<…>` | `<…>` |
 | AT-W5-05 | Conferido e assinado sempre os mesmos bytes (nenhum reexport depois da conferência) | `<…>` | `<…>` |
 | AT-W5-06 | Nenhuma consulta paga e nenhum dado real usado | `<…>` | `<…>` |
-| AT-W5-07 | A entrega manual (D-01) aconteceu só na pilha de homologação, byte a byte, sem sobrescrever, com os hashes registrados | `<…>` | `<…>` |
+| AT-W5-07 | O manifesto chegou ao host da homologação só pelo canal do CI (S-11: `WRITTEN` no resumo, sha256 igual ao do livro), sem nenhuma cópia manual na pasta de manifestos (D-01 não aplicável) | `<…>` | `<…>` |
 | AT-W5-08 | A captura do ensaio é SIMULADA, com a marca persistente (`simulated: true` / `SIMULATED`) vista no `--json` do S-02, no pacote (S-04), na tela da confirmação do `sign` (S-10), na interface ("SIMULADA — ensaio") e no aviso da prévia (S-12); a trava `GMN_LINK_AUDIT_HOMOLOGATION=1` só existiu no comando de coleta, no `export` e no web da homologação, nunca em produção | `<…>` | `<…>` |
 
 ## 5. Desvios, incidentes e correções do runbook
 
 | # | O que divergiu do roteiro | Impacto | Correção (runbook, código ou decisão) |
 |---|---|---|---|
-| D-01 | **Desvio declarado da D15.5:** a entrega do manifesto foi manual na homologação, não pelo canal do CI (decisão do manager sob a delegação D15, 22/11/2026) | o canal do CI não foi ensaiado aqui | a entrega pelo canal do CI é ensaiada de novo na G2, antes de produção (critério de entrada da produção); nunca há entrega manual em produção |
+| D-01 | **Não aplicável** desde a P9.5 (PR #74). Era o desvio previsto da D15.5 (entrega manual do manifesto na homologação, decisão do manager sob a delegação D15, 22/11/2026), que só valia se o ensaio rodasse antes da P9.5 (spec `ci-deploy-and-seal-delivery.md` §10.2, item 3) | nenhum: o ensaio entrega pelo canal (S-11) | os passos 6 a 9 do runbook do deploy §8.2 (idempotência `ALREADY_PRESENT`, recusa `E_EXISTS_DIFFERENT` e recusa do manifesto não assinado: P9-O06) continuam na G2, critério de entrada da produção; nunca há entrega manual em produção |
 | D-02 | **Esperado, declarado (D15.8):** a captura é SIMULADA (dados sintéticos, sem Serper, sem autorização de coleta nem painel de créditos) | o S-02 não exercita o Serper, a autorização nem o painel; as verificações humanas correspondentes ficam marcadas **ENSAIO** (S-04) | a coleta real é a W6 (D16), atestada com a chave real na cerimônia; em produção a captura simulada é recusada pelo `export` e não é finalizável |
 
 ## 6. Conclusão
 
 `<APROVADO / REPROVADO>`, por `<quem>` em `<data>`. Com o relatório aprovado e a chave do ensaio destruída, a homologação fica
-livre para a G2 (com auditorias novas) e a W6 pode seguir para a cerimônia da chave real pelo responsável (D15.7, D16). Ao fim do
-ensaio, a trava `GMN_LINK_AUDIT_HOMOLOGATION` é desligada no web da homologação (ou o motivo de mantê-la fica registrado aqui).
+livre para a G2 (com auditorias novas) e a W6 pode seguir para a cerimônia da chave real pelo responsável (D15.7, D16). A trava
+`GMN_LINK_AUDIT_HOMOLOGATION=1` **continua** no web da homologação: ela vem da sobreposição `stack-hml.yml`, e o receptor de deploy a
+exige em homologação (PD-08, `src/lib/deploy-receiver/postdeploy.ts`); sem ela, o deploy de homologação recusa com
+`E_POSTDEPLOY_CHECK PD-08`. Em produção a mesma verificação recusa a variável. Depois do ensaio, a chave `ensaio-…` fica `revoked`
+na lista da homologação (S-17).

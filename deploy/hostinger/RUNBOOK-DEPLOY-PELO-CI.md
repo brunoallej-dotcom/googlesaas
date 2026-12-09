@@ -806,6 +806,8 @@ registro no livro em `p1-livro-de-manifestos.md` §2.1. Nenhum passo daqui é do
 
 ### 8.2 Primeira entrega em homologação (G2, P9-O06)
 
+Se o ensaio W5.3 rodar antes da G2, os passos 1 a 5 dele já são a primeira entrega (§8.5, passo 5); os passos 6 a 9 (P9-O06) continuam na G2.
+
 1. **Lista de confiança:** PR com a chave de ensaio (`ensaio-…`, só ids com esse prefixo em homologação) em
    `link-audit-seals/homologacao/trust-keys.txt`, sozinho (lista e manifestos do mesmo ambiente nunca no mesmo PR); merge; deploy de
    homologação (§2). Confira no resumo do deploy que a lista instalada tem o sha256 do arquivo do commit.
@@ -902,8 +904,8 @@ sudo tail -n 20 "/var/log/gmn-receivers/${AMB}-seals.log"
   novo (`WRITTEN`). Se os bytes forem outros, siga o `E_EXISTS_DIFFERENT`. O temporário que sobrou (fora do padrão `seal-NNNN.json`; o
   verificador o ignora) só sai com a sua decisão registrada, movido para uma pasta de evidências.
 - **`E_EXISTS_DIFFERENT`:** o host já tem, no mesmo caminho, um arquivo com **outros** bytes (RC-04). O canal nunca sobrescreve nem apaga.
-  Não dispare de novo (recusaria igual). Descubra a origem: entrega manual da W5.3 em homologação (desvio D-01), dois custodiantes com o
-  mesmo `seq` (spec §7) ou escrita por fora do canal (DC-19). Compare o sha256 do host com o do livro e o do resumo. Em homologação, com a
+  Não dispare de novo (recusaria igual). Descubra a origem: o arquivo de teste do §8.2 passo 7 (só em homologação), dois custodiantes com o
+  mesmo `seq` (spec §7) ou escrita por fora do canal (DC-19; inclui uma cópia manual na homologação, que deixou de ser prevista com a P9.5: o desvio D-01 da W5.3 não se aplica). Compare o sha256 do host com o do livro e o do resumo. Em homologação, com a
   sua decisão registrada, o arquivo do host pode ser movido para uma pasta de evidências e a entrega repetida. Em **produção**, é incidente
   com a sua decisão registrada antes de qualquer ação; nunca se "corrige" o servidor à mão (`p1-livro-de-manifestos.md` §5).
 - **`E_POSTWRITE_VERIFY`:** o arquivo foi gravado, mas a releitura não autentica. Ele fica; confira o disco e a cadeia do host contra o livro
@@ -1006,3 +1008,7 @@ Por que assim:
 - **Nada instalado no host:** nem Node nem clone; a pasta do kit sai no fim. Raiz do contêiner só leitura, `/tmp` em `tmpfs`.
 - **Sem segredos:** `--entrypoint node` passa ao largo do `docker-entrypoint.sh` (que carrega os segredos do Swarm) e um `docker run`
   não recebe nenhum secret da stack. A trava `GMN_LINK_AUDIT_HOMOLOGATION=1` existe só no ambiente deste comando.
+
+**5. Entrega (S-08 e S-11).** Pelo canal, nunca à mão: com a P9.5 na `main`, o desvio D-01 (entrega manual) não se aplica (spec
+`docs/specs/ci-deploy-and-seal-delivery.md` §10.2, item 3). A lista com a chave `ensaio-…` segue o §8.2 passo 1 (S-08), e o manifesto,
+os passos 2 a 5 (S-11). Os passos 6 a 9 (P9-O06) ficam para a G2.

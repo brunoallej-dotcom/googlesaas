@@ -407,9 +407,9 @@ item 4); um `seal-NNNN.json`, nunca.
   `approval.riskAcceptance` = `{id, sha256}` do arquivo do aceite formal e com `--risk-acceptance` apontando para os **mesmos
   bytes** (senão `SIGN_ROLE_SEPARATION`). O recibo sai com `roleException: true` e `requiresLaterReview: true`.
 - O aceite formal é do responsável (D15.7): modelo no `p1-modelo-dossie.md` §3. Um arquivo vazio não é aceite.
-- `operator = approvedBy` também marca `requiresLaterReview` (§5.5 passo 9). **`operator = custodiante` (D15.6(d)) ainda NÃO
-  marca no código** (pendência da W5.2). Hoje isso não muda nada, porque com uma só pessoa a marca já vem do aceite de risco. A
-  marca faz diferença quando houver conferente distinto e o operador continuar sendo o custodiante.
+- `operator = approvedBy` também marca `requiresLaterReview` (§5.5 passo 9), e `operator = custodiante` (D15.6(d)) também, desde a
+  W5.2a (PR #59; `roleDecision` em `src/lib/link-audit-attestation/sign-core.ts`). Com uma só pessoa, a marca já vem do aceite de
+  risco; a D15.6(d) faz diferença quando houver conferente distinto e o operador continuar sendo o custodiante.
 - Toda atestação com `requiresLaterReview: true` entra na revisão amostral trimestral do livro (D15.6(b)).
 
 ## 9. Aposentadoria e fecho (`close-key`)
@@ -464,10 +464,9 @@ Depois da execução valem os três casos do §3.2, com estas diferenças:
   que o usuário da estação lê, o que é aceitável porque a estação é dedicada e sem rede (D15.3) e o artefato não carrega módulo
   de rede (guarda de imports da W4.6). No Node 22, o modelo de permissões não restringe rede; o que fecha esse lado é a estação
   desligada da rede.
-- **Hoje o artefato recusa esta linha:** o código não aceita `/` como grant em nenhum subcomando (`isNarrowPath`,
-  `sign-args.ts:493`, aplicado em `:510`, recusa `SIGN_RUNTIME_UNSAFE`). Aceitar `--allow-fs-read=/` só no `close-key`, como o
-  único grant de leitura, e exercitar o `close-key` completo sob `--permission` no CI é **pendência de código da W5.2**. Até lá,
-  o `close-key` não completa pelo artefato.
+- **O artefato aceita esta linha desde a W5.2a (PR #59):** `--allow-fs-read=/` só no `close-key` e só como o único grant de
+  leitura (em qualquer outro caso, `/` continua recusado com `SIGN_RUNTIME_UNSAFE`, `src/lib/link-audit-attestation/sign-args.ts`),
+  e o `close-key` completo roda sob `--permission` no CI (Node 22).
 
 Depois do fecho (o resto é o `onda6c-runbook-chaves.md` §4, passos 4 a 6):
 
