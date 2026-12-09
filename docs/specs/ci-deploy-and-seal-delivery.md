@@ -388,13 +388,16 @@ do diff, e um push grande pularia a entrega em silêncio. O `seals-verify` decid
     entregar-selos`).
 - Segredos só como **segredos de ambiente** (nunca de repositório), passados por `env:` no passo que os usa; nunca `${{ secrets.* }}`
   nem `${{ inputs.* }}` dentro de `run:`; sem `set -x`, sem `ssh -v`.
-- `timeout-minutes`: 220 no `deploy`, 20 no `seals-deliver`. No `deploy`, todo passo tem o próprio `timeout-minutes` e o do job cobre a
-  soma (revisão do PR #82): CI verde 3 + cabeça 3 + checkout 5 + build 30 + pacote 15 + hashes 2 + ssh 2 + upload 30 (3 GiB a
-  ≥ 1,7 MB/s) + cabeça 3 + receptor `deploy` 100 + verificação externa 5 + limpeza 2 + resumo 3 + resumo recusado 3 = 206 ⇒ 220. O
-  passo do receptor cobre o pior caso dele (`deployWorstCaseMs`, soma dos prazos de cada filho do §5.6: ~93 min com até 2 réplicas do
-  Worker, +2 min por réplica a mais): pasta 2, listagem/`gzip -t`/`manifest.json`/2 `Config` 5 cada, `docker load` 15, `stack config`
-  2, `stack deploy` 10, fase pós-deploy 12, consultas ao Docker de 60 s (21 com 2 réplicas), stdin da lista 0,5 e trabalho local 5. O
-  receptor responde sempre antes do corte do passo; `tests/deploy-workflow.test.ts` confere as contas.
+- `timeout-minutes`: 218 no `deploy`, 20 no `seals-deliver`. No `deploy`, todo passo tem o próprio `timeout-minutes` e o do job é a
+  soma dos passos + 10 (revisão do PR #82), um **orçamento estimado**: CI verde 3 + cabeça 3 + checkout 5 + build 30 + pacote 15 +
+  hashes 2 + ssh 2 + upload 30 (3 GiB a ≥ 1,7 MB/s) + cabeça 3 + receptor `deploy` 102 + verificação externa 5 + limpeza 2 + resumo 3 +
+  resumo recusado 3 = 208, + 10 = 218. O passo do receptor é ⌈`deployWorstCaseMs(MAX_WORKER_REPLICAS)` + 5 min⌉: a soma dos prazos de
+  cada filho do §5.6 com o teto de 4 réplicas do Worker (96,5 min): pasta 2, listagem/`gzip -t`/`manifest.json`/2 `Config` 5 cada,
+  `docker load` 15, `stack config` 2, `stack deploy` 10, fase pós-deploy 12, 25 consultas ao Docker de 60 s (a PD-06 inspeciona
+  exatamente as tarefas esperadas: web 1, Worker = réplicas), stdin da lista 0,5 (30 s por intervalo sem dados) e trabalho local 5.
+  Esses prazos (5 min por leitura do pacote, 15 min de `docker load`, 30 s de stdin) são **estimativas, não medições**; a duração real
+  do `docker load` com cache frio será medida no próximo deploy de homologação (runbook §2). `tests/deploy-workflow.test.ts` confere
+  as contas.
 
 **Segredos por ambiente** (os valores de `homologacao` apontam para os usuários de homologação e para o laboratório Supabase):
 
@@ -660,23 +663,29 @@ inspect` e `docker info`; nada é carregado nem implantado antes do passo 9):
 7. **Worker:** se o serviço `<stack>_gmn-worker` existe, as réplicas atuais = `GMN_WORKER_REPLICAS` do arquivo (padrão 0). Se
    diferem, `E_WORKER_REPLICAS_DRIFT`. O receptor nunca liga o Worker em silêncio (custo) nem o desliga no meio de uma auditoria;
    o responsável alinha o arquivo ou a escala (`GUIA-DE-IMPLANTACAO.md` §7).
-8. **Disco:** espaço livre na raiz do Docker ≥ max(10 GiB, 3 × pacote), senão `E_DISK_LOW`.
+8. **Disco:** a listagem do pacote (`tar -tvzf`) e o espaço livre na raiz do Docker ≥ max(10 GiB, 2 × o total **descompactado** da
+   listagem), senão `E_DISK_LOW` (detalhes em "Implementação (P9.3a)", passos 7 e 8).
 9. **Pacote:** `gzip -t`; `manifest.json` do tar lido sem extrair. Exatamente duas imagens, com `RepoTags` = `["gmn-web:<amb>-<sha40>"]`
    e `["gmn-worker:<amb>-<sha40>"]`, senão `E_BUNDLE_TAGS`. Depois, `docker load -i` (`E_DOCKER_LOAD`) e conferência de que os ids
    carregados são os do manifesto. **Redeploy do mesmo commit** (achado de 27/11/2026; revisão do PR #82): o build não é
    reprodutível, então o mesmo commit traz outra imagem sob a mesma tag `<amb>-<sha40>`, e o `stack deploy --resolve-image never` não
-   mudaria nada. A recusa é **pela tag e incondicional**: logo depois do passo 8 e **antes de qualquer etapa do passo 9** (nem
-   `gzip -t`, nem `docker load`, nenhuma tag local muda), se o serviço `<stack>_gmn-web` ou `<stack>_gmn-worker` existe e alguma
-   tarefa dele com `CurrentState` Running roda a tag nova (`gmn-web:<amb>-<sha40>` ou `gmn-worker:<amb>-<sha40>`, com ou sem
-   `@sha256:`), sai `E_SAME_COMMIT_REDEPLOY`, sem comparar ids de imagem e sem carregar nem implantar (nada de `stack config`,
-   `stack deploy` ou lista pendente). Tarefa em transição (`Preparing`, `Starting`…) ou em outra tag não conta. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança.
+   mudaria nada. A recusa é **incondicional e sem comparar ids de imagem**: logo depois do passo 8 (hash do pacote, listagem e espaço
+   livre já conferidos) e **antes de qualquer efeito do passo 9** (nem `gzip -t`, nem leitura de membro, nem `docker load`; nenhuma
+   tag local muda), para o serviço `<stack>_gmn-web` e o `<stack>_gmn-worker` que existirem, sai `E_SAME_COMMIT_REDEPLOY` se
+   (a) a imagem da **especificação** do serviço (`.Spec.TaskTemplate.ContainerSpec.Image`) é a tag nova (`gmn-web:<amb>-<sha40>` ou
+   `gmn-worker:<amb>-<sha40>`, com ou sem `@sha256:`), ou (b) alguma tarefa com estado atual **não terminal** roda a tag nova. A
+   consulta das tarefas é `docker service ps` **sem** filtro de desired-state, então entra também a tarefa que o Swarm mandou parar
+   mas ainda está de pé. Não terminais: `new`, `pending`, `assigned`, `accepted`, `preparing`, `ready`, `starting`, `running` (e
+   qualquer estado desconhecido); terminais: `complete`, `shutdown`, `failed`, `rejected`, `orphaned`, `remove`. Tag já em uso ou em
+   transição = commit novo obrigatório. Nada é carregado nem implantado (nada de `stack config`, `stack deploy` ou lista pendente).
+   Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança.
 10. `docker stack config` com o ambiente do arquivo do host, mais `GMN_IMAGE_TAG=<amb>-<sha40>` e a lista (`E_STACK_CONFIG`; a
     saída vai só ao log local).
 11. `docker stack deploy --resolve-image never -c <stack> [-c <overlay>] <stack-name>` (`E_STACK_DEPLOY`). Sem `--prune`.
 12. **Convergência:** dentro do orçamento da fase pós-deploy (**12 min, compartilhados com a espera do redis do passo 13**, contados
     do fim do `stack deploy` pelo relógio monotônico; cada consulta ao Docker nesse trecho tem prazo ≤ o que resta, revisão do PR #82),
-    a atualização do web termina `completed` e as tarefas rodam a imagem nova. O pior caso do receptor inteiro (~93 min) cabe no
-    passo dele (100 min) e no job (220 min), §5.5. Se terminar
+    a atualização do web termina `completed` e as tarefas rodam a imagem nova. O pior caso estimado do receptor inteiro (96,5 min com
+    4 réplicas do Worker) define o passo dele (102 min) e o job (218 min), §5.5. Se terminar
     `rollback_*` (o `failure_action: rollback` do `stack.yml:148`), sai `E_ROLLED_BACK`; se o prazo vencer, `E_CONVERGE_TIMEOUT`.
     O receptor **nunca** faz rollback por conta própria (R6-09).
 13. **Verificações pós-deploy somente leitura** (de `VERIFICACAO-POS-DEPLOY.md` §1–2 e do EN-12). Antes delas, o receptor espera o
@@ -751,7 +760,7 @@ chamador, prazo com `SIGKILL` e teto de saída). A lista de confiança usa o mó
   comentário no fim da linha, caractere de controle (CR inclusive), BOM, UTF-8 inválido, arquivo acima de 64 KiB, nome repetido e os nomes
   reservados `PATH`, `HOME`, `DOCKER_*` e `LD_*`, que mudariam o filho `docker` ou o daemon que ele alcança. Obrigatórias, além das do
   passo 4: `NEXT_PUBLIC_SUPABASE_URL`, `GMN_HOST`, `GMN_NODE_HOSTNAME` e `GMN_OPERATOR_EMAILS` não vazias, e os seis `GMN_RAIZ_DADOS_*`
-  como caminho absoluto normalizado (a stack os exige com `:?`). `GMN_WORKER_REPLICAS` tem de ser de 0 a 99. Em homologação,
+  como caminho absoluto normalizado (a stack os exige com `:?`). `GMN_WORKER_REPLICAS` tem de ser de 0 a `MAX_WORKER_REPLICAS` = 4 (revisão do PR #82: acima disso, `E_HOST_CONFIG GMN_WORKER_REPLICAS`, motivo `ABOVE_MAX_WORKER_REPLICAS` no log local; o passo do receptor no `deploy.yml` é dimensionado por esse teto). Em homologação,
   `GMN_DATA_ROOT` é obrigatória. "Sob o prefixo" aceita o próprio prefixo sem a barra (`GMN_DATA_ROOT=/srv/gmn-hml`, como no modelo do
   H-08). Além do texto, o caminho **real** de cada pasta (e do prefixo) é conferido, então um link para fora, ou uma pasta que não
   resolve, dá `E_DATA_PREFIX`. O detalhe do `E_HOST_CONFIG` só sai quando o nome é da lista fechada (`HOST_CONFIG_NAMES`, a mesma do
@@ -1022,7 +1031,7 @@ fecho ou o **nome** de uma variável. Nunca conteúdo de arquivo, caminho real, 
 | 64 | `E_POSTDEPLOY_CHECK <PD-xx>` | deploy | verificação pós-deploy falhou |
 | 65 | `E_DATA_PREFIX` | deploy | pasta de homologação fora do prefixo |
 | 66 | `E_TRUST_LIST_TRANSITION` | deploy | lista nova não é transição válida a partir da instalada |
-| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | o web ou o Worker já tem tarefa Running na tag `<amb>-<sha40>` do commit (redeploy do mesmo commit): recusa pela tag, incondicional, sem comparar ids, antes do passo 9; nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
+| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | redeploy do mesmo commit: a especificação do web ou do Worker já usa a tag `<amb>-<sha40>`, ou uma tarefa não terminal dele roda essa tag (consulta sem filtro de desired-state). Incondicional, sem comparar ids, depois do passo 8 e antes de qualquer efeito do passo 9; nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
 
 O `ssh` sai com 255 quando não conecta. O job registra `SSH_CONNECT_FAILED`, e o host fica mascarado por ser segredo.
 
@@ -1324,8 +1333,9 @@ relatório indicado.
   entrega. Se alguém usar `active → retired` sem hash, as cadeias de R deixam de autenticar até a fixação. Nos dois casos a
   falha é fechada e transitória.
 - **CI do commit ainda rodando ou vermelho:** `CI_PENDING` / `CI_NOT_GREEN`; nada é construído.
-- **Deploy do mesmo commit duas vezes:** `E_SAME_COMMIT_REDEPLOY` antes do passo 9 (revisão do PR #82): o build não é reprodutível e
-  o Swarm não atualizaria a especificação idêntica. Nada é carregado nem implantado; o redeploy precisa de um commit novo na `main`.
+- **Deploy do mesmo commit duas vezes:** `E_SAME_COMMIT_REDEPLOY` depois do passo 8 e antes de qualquer efeito do passo 9 (revisão do
+  PR #82): a especificação já usa a tag do commit, ou uma tarefa não terminal roda essa tag. O build não é reprodutível e o Swarm não
+  atualizaria a especificação idêntica. Nada é carregado nem implantado; o redeploy precisa de um commit novo na `main`.
 - **Deploy com o Worker ligado em produção:** a atualização do Worker segue o `stop-first` com até 30 min de encerramento gracioso
   (`stack.yml:212`, `:239-242`). O runbook manda fazer o deploy com a fila vazia. O receptor só confere o desvio de réplicas.
 - **Swarm volta sozinho** (`failure_action: rollback`): `E_ROLLED_BACK`, lista não instalada, serviço na especificação anterior.
