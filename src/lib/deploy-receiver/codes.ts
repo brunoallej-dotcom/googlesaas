@@ -33,6 +33,7 @@ export const RECEIVER_EXIT_CODES = {
   E_POSTDEPLOY_CHECK: 64,
   E_DATA_PREFIX: 65,
   E_TRUST_LIST_TRANSITION: 66,
+  E_SAME_COMMIT_REDEPLOY: 67,
 } as const;
 
 export type ReceiverCode = keyof typeof RECEIVER_EXIT_CODES;

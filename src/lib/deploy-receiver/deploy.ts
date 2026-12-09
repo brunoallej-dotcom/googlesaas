@@ -2,7 +2,7 @@ import nodePath from 'node:path';
 import type { ReceiverConfig } from './args';
 import { listBundle, loadBundle } from './bundle';
 import { ReceiverError } from './codes';
-import { snapshotOf, waitForConvergence } from './converge';
+import { refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
 import { dockerRootDir, inspectService, runProgram } from './docker';
 import type { DeployCommand } from './grammar';
 import { checkHostConfig, isUnderPrefix, MAX_HOST_VARS_BYTES, parseHostVarsFile, type HostConfig } from './host-vars';
@@ -152,7 +152,10 @@ export async function runDeploy(command: DeployCommand, config: ReceiverConfig, 
   await checkDisk(listing.uncompressedBytes, deps); // 8
   const images = await loadBundle(bundle.file, listing, config.env, command.sha40, deps); // 9
   const webService = `${config.stackName}_gmn-web`;
-  const before = snapshotOf(await inspectService(webService, 'E_INTERNAL', deps));
+  const web = await inspectService(webService, 'E_INTERNAL', deps);
+  const worker = await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps);
+  await refuseSameCommitRedeploy([{ service: web, ref: images.webRef, imageId: images.webImageId }, { service: worker, ref: images.workerRef, imageId: images.workerImageId }], deps); // 9a
+  const before = snapshotOf(web);
   const env = stackEnvironment(host, stack, images.tag, trust.value, deps.childPath);
   // a lista nova fica PENDENTE antes do stack deploy (o serviço pode rodar com ela mesmo se o deploy falhar depois); promovida no passo 14
   await configureAndDeploy(config, stack, env, () => writePendingTrustList(trust, config.stateDir, deps), deps); // 10, 11

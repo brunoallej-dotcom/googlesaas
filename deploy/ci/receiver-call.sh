@@ -24,7 +24,7 @@ declare -rA RECEIVER_EXIT_CODES=(
   [E_NOT_STAGED]=50 [E_STACK_FILE_MISMATCH]=51 [E_HOST_CONFIG]=52 [E_HOST_FOLDERS]=53 [E_SUPABASE_MISMATCH]=54
   [E_HML_PRODUCTION_PROJECT]=55 [E_WORKER_REPLICAS_DRIFT]=56 [E_DISK_LOW]=57 [E_BUNDLE_TAGS]=58 [E_DOCKER_LOAD]=59
   [E_STACK_CONFIG]=60 [E_STACK_DEPLOY]=61 [E_ROLLED_BACK]=62 [E_CONVERGE_TIMEOUT]=63 [E_POSTDEPLOY_CHECK]=64
-  [E_DATA_PREFIX]=65 [E_TRUST_LIST_TRANSITION]=66
+  [E_DATA_PREFIX]=65 [E_TRUST_LIST_TRANSITION]=66 [E_SAME_COMMIT_REDEPLOY]=67
 )
 # Nomes que o E_HOST_CONFIG pode trazer (spec §5.6 passo 4: proibidas, obrigatórias e as pastas de homologação). O receptor da P9.3a
 # usa esta lista; um nome novo entra aqui no mesmo PR. Sem detalhe também vale: linha fora do parser sem nome desta lista, nome reservado

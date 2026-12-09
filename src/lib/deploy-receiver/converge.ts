@@ -38,6 +38,30 @@ export const snapshotOf = (service: ServiceInfo | null): ServiceSnapshot => ({
 /** A referência de imagem do serviço é a tag nova (com ou sem o digest que o Docker pode acrescentar). */
 export const isImageRef = (image: string, ref: string): boolean => image === ref || image.startsWith(`${ref}@sha256:`);
 
+/** O que vai ser implantado num serviço: o serviço como estava ANTES do `stack deploy` (ou `null`), a tag nova e o id carregado no passo 9. */
+export interface RedeployTarget {
+  readonly service: ServiceInfo | null;
+  readonly ref: string;
+  readonly imageId: string;
+}
+
+/**
+ * Achado de 27/11/2026 (redeploy do mesmo commit): o build das imagens não é reprodutível, então o mesmo commit carrega OUTRO id sob a MESMA
+ * tag `<ambiente>-<sha40>`. O `stack deploy --resolve-image never` vê a especificação idêntica, o Swarm não atualiza nada e o passo 12 esperaria
+ * 10 min pelo id novo (`E_CONVERGE_TIMEOUT`). Antes do `stack deploy`, para o web e o Worker: se o serviço já existe com a tag nova e alguma tarefa
+ * em execução roda um id DIFERENTE do carregado, recusa já com `E_SAME_COMMIT_REDEPLOY`, sem implantar. Mesmo id (o build saiu igual) ou tarefa
+ * ainda sem contêiner: segue (converge na hora ou o Swarm cria a tarefa com a imagem local da tag). Falha de consulta ⇒ `E_INTERNAL`.
+ */
+export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], deps: ReceiverDeps): Promise<void> {
+  for (const { service, ref, imageId } of targets) {
+    if (service === null || !isImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, ref)) continue;
+    for (const task of await runningTasks(service.Spec.Name, 'E_INTERNAL', deps)) {
+      const running = await taskImageId(task.ID, 'E_INTERNAL', deps);
+      if (running !== null && running !== imageId) throw new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} already runs this tag with another image id`);
+    }
+  }
+}
+
 /** Todas as tarefas em execução do serviço rodam a tag nova E a imagem de id `imageId` (pelo contêiner); `false` se ainda não há tarefa. */
 export async function tasksRunImage(serviceName: string, ref: string, imageId: string, deps: ReceiverDeps): Promise<boolean> {
   const tasks = await runningTasks(serviceName, 'E_CONVERGE_TIMEOUT', deps);

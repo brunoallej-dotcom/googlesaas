@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ReceiverError, type PostdeployCheckId } from './codes';
-import { isImageRef } from './converge';
+import { CONVERGE_POLL_MS, CONVERGE_TIMEOUT_MS, isImageRef } from './converge';
 import { dockerQuery, inspectService, parseJsonLines, parseJsonWith, runningTasks, ServiceSchema, taskImageId, type ServiceInfo } from './docker';
 import type { DeployEnvironment } from './grammar';
 import type { ReceiverDeps } from './ports';
@@ -13,6 +13,11 @@ import type { ReceiverDeps } from './ports';
  *   tarefa em execução roda o id carregado no passo 9 (revisão do PR #70) · PD-07 a variável da lista no web = a
  *   lista recebida · PD-08 produção sem `GMN_LINK_AUDIT_HOMOLOGATION` no web, homologação com `1`.
  * Uma consulta que falha reprova a verificação que dependia dela.
+ *
+ * Achado de 27/11/2026 (corrida da PD-02): o passo 12 espera só o web; um redis recém-criado (primeiro deploy) ou com a especificação trocada
+ * pode ainda não estar 1/1. Antes das verificações, o receptor espera (relógio injetado, mesmo prazo de 10 min e mesma consulta de 5 s do passo
+ * 12, relógio monotônico) o redis ficar 1/1. Vencido o prazo, as verificações rodam como sempre e reprovam na PD-02 (ou antes, na PD-01): a
+ * espera não pula nem afrouxa nenhuma delas.
  */
 
 export const TRUST_KEYS_ENV = 'GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS';
@@ -43,9 +48,38 @@ async function stackServices(stackName: string, deps: ReceiverDeps): Promise<rea
   return parseJsonLines(raw, ListedServiceSchema, 'E_POSTDEPLOY_CHECK', 'docker service ls');
 }
 
-function checkReplicas(services: readonly ListedService[], name: string, wanted: number, id: PostdeployCheckId): void {
+const hasReplicas = (services: readonly ListedService[], name: string, wanted: number): boolean => {
   const replicas = REPLICAS.exec(services.find((service) => service.Name === name)?.Replicas ?? '');
-  if (replicas === null || Number(replicas[1]) !== wanted || Number(replicas[2]) !== wanted) throw fail(id, `${name} replicas`);
+  return replicas !== null && Number(replicas[1]) === wanted && Number(replicas[2]) === wanted;
+};
+
+function checkReplicas(services: readonly ListedService[], name: string, wanted: number, id: PostdeployCheckId): void {
+  if (!hasReplicas(services, name, wanted)) throw fail(id, `${name} replicas`);
+}
+
+export const REDIS_READY_TIMEOUT_MS = CONVERGE_TIMEOUT_MS;
+export const REDIS_READY_POLL_MS = CONVERGE_POLL_MS;
+
+async function redisReady(stackName: string, deps: ReceiverDeps): Promise<boolean> {
+  try {
+    return hasReplicas(await stackServices(stackName, deps), `${stackName}_gmn-redis`, 1);
+  } catch (error) {
+    deps.log.write('postdeploy.redis_query_failed', { note: error instanceof ReceiverError ? error.logNote : 'unexpected' });
+    return false;
+  }
+}
+
+/** Espera o redis ficar 1/1 por até 10 min (consulta já; depois a cada 5 s). Nunca lança: vencido o prazo, a PD-02 reprova em seguida. */
+export async function waitForRedis(stackName: string, deps: ReceiverDeps): Promise<void> {
+  const deadline = deps.clock.monotonicMs() + REDIS_READY_TIMEOUT_MS;
+  while (!(await redisReady(stackName, deps))) {
+    if (deps.clock.monotonicMs() >= deadline) {
+      deps.log.write('postdeploy.redis_wait_timeout');
+      return;
+    }
+    await deps.clock.sleep(REDIS_READY_POLL_MS);
+  }
+  deps.log.write('postdeploy.redis_ready');
 }
 
 const hasPorts = (ports: readonly unknown[] | null | undefined): boolean => (ports ?? []).length > 0;
@@ -100,8 +134,9 @@ async function withCheck<T>(id: PostdeployCheckId, action: () => Promise<T>): Pr
   }
 }
 
-/** PD-01 a PD-08, na ordem. */
+/** A espera do redis e PD-01 a PD-08, na ordem. */
 export async function runPostdeployChecks(input: PostdeployInput, deps: ReceiverDeps): Promise<void> {
+  await waitForRedis(input.stackName, deps);
   const services = await withCheck('PD-01', () => stackServices(input.stackName, deps));
   checkReplicas(services, `${input.stackName}_gmn-web`, 1, 'PD-01');
   checkReplicas(services, `${input.stackName}_gmn-redis`, 1, 'PD-02');
