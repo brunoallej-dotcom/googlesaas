@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { registerCleanup } from './helpers/link-audit-evidence-fixtures';
+import type { RunRequest } from '../src/lib/deploy-receiver/ports';
 import {
   baseService,
   CONFIG_DIGEST_WEB,
@@ -679,7 +680,7 @@ test('passo 12: um rollback_completed ANTIGO (de antes do deploy) não vira E_RO
   const timeout = await deploy(slow);
   refusedWith(timeout, 'ERRO E_CONVERGE_TIMEOUT');
   assert.equal(timeout.outcome.exitCode, 63);
-  assert.ok(timeout.clock.slept >= 10 * 60_000, 'esperou o prazo inteiro');
+  assert.ok(timeout.clock.slept >= 10 * 60_000, 'esperou o prazo inteiro (12 min, revisão do PR #82)');
   assert.ok(!fs.existsSync(installedPath(slow)));
   const paused = world();
   paused.scenario.updateStates = ['updating', 'paused'];
@@ -802,25 +803,36 @@ test('revisão do PR #70 (item 5): com uma pendente de um deploy que falhou, a l
 /* ===================================================================================================================== passo 13 */
 
 const OTHER_IMAGE_ID = `sha256:${'7'.repeat(64)}`;
+/** Orçamento único da fase depois do `stack deploy` (convergência do web + espera do redis), revisão do PR #82 (item 4). */
+const POST_DEPLOY_BUDGET = 12 * 60_000;
 const withWorkerReplicas = (w: World, replicas: number): void => fs.writeFileSync(w.hostVarsFile, fs.readFileSync(w.hostVarsFile, 'utf8').replace('GMN_WORKER_REPLICAS=0', `GMN_WORKER_REPLICAS=${replicas}`));
 const trustValueOf = (w: World): string => w.trust.toString('ascii').slice(0, -1).split('\n').join(',');
+/** O web já existe com a tag do commit (o mesmo commit de novo) e a especificação não muda com o deploy. */
+const sameCommitWeb = (w: World, suffix = ''): void => {
+  const web = `${w.stackName}_gmn-web`;
+  w.scenario.services.set(web, { ...baseService(web, `gmn-web:${w.tag}${suffix}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(w)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+  w.scenario.specUnchanged = true;
+  w.scenario.updateStates = ['stale-new-image'];
+};
+/** As chamadas ao Docker depois do `stack deploy`, com o prazo de cada uma. */
+const callsAfterDeploy = (r: Run): RunRequest[] => r.runner.calls.slice(r.runner.calls.findIndex((call) => call.program === 'docker' && call.args[0] === 'stack' && call.args[1] === 'deploy') + 1);
+const changesTags = (r: Run): boolean => r.runner.called(['load']) || r.runner.called(['tag']) || r.runner.called(['image', 'tag']) || r.runner.called(['image', 'rm']) || r.runner.called(['rmi']);
 
-test('achado de 27/11/2026 (redeploy do mesmo commit): web já com a MESMA tag e as tarefas rodando OUTRO id de imagem ⇒ E_SAME_COMMIT_REDEPLOY (saída 67) logo depois do load, sem stack config, sem stack deploy, sem esperar, sem pendente e sem instalar', async () => {
+test('achado de 27/11/2026 + revisão do PR #82 (item 1): web já com a MESMA tag e as tarefas rodando OUTRO id que o do PACOTE ⇒ E_SAME_COMMIT_REDEPLOY (saída 67) ANTES de qualquer docker load (tags intactas), sem stack config, sem stack deploy, sem esperar, sem pendente e sem instalar', async () => {
   for (const env of ['producao', 'homologacao'] as const) {
     for (const suffix of ['', `@sha256:${'9'.repeat(64)}`]) {
       const installed = trustFile([trustLine(testKey(env === 'homologacao' ? 'ensaio-chave-x' : 'chave-prod-x'))]);
       const w = world({ env, installed });
       w.trust = trustFile([installed.toString('ascii').trim(), trustLine(w.keys.a)]);
-      const web = `${w.stackName}_gmn-web`;
-      w.scenario.services.set(web, { ...baseService(web, `gmn-web:${w.tag}${suffix}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(w)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
-      w.scenario.specUnchanged = true;
-      w.scenario.runningImageIds = new Map([[web, OTHER_IMAGE_ID]]);
+      sameCommitWeb(w, suffix);
+      w.scenario.runningImageIds = new Map([[`${w.stackName}_gmn-web`, OTHER_IMAGE_ID]]);
       const r = await deploy(w);
       refusedWith(r, 'ERRO E_SAME_COMMIT_REDEPLOY');
       assert.equal(r.outcome.exitCode, 67, `${env}${suffix}`);
-      assert.ok(loaded(r), 'detectado DEPOIS do docker load (o id carregado é a referência)');
+      assert.ok(!changesTags(r), 'nenhum docker load nem troca de tag: a tag local continua na imagem que as tarefas rodam');
+      assert.ok(r.runner.calls.some((call) => call.program === 'tar' && call.args[0] === '-xzOf' && call.args[2] === 'manifest.json'), 'os ids vêm do manifest.json do próprio pacote');
       assert.ok(!r.runner.called(['stack']), 'nem stack config nem stack deploy');
-      assert.equal(r.clock.slept, 0, 'recusa imediata, sem esperar o prazo de 10 min');
+      assert.equal(r.clock.slept, 0, 'recusa imediata, sem esperar');
       assert.ok(!fs.existsSync(pendingPath(w)), 'sem pendente');
       assert.deepEqual(fs.readFileSync(installedPath(w)), installed, 'a lista instalada fica');
       assert.ok(fs.existsSync(bundlePath(w)), 'o pacote fica');
@@ -828,13 +840,27 @@ test('achado de 27/11/2026 (redeploy do mesmo commit): web já com a MESMA tag e
   }
 });
 
-test('achado de 27/11/2026 (redeploy do mesmo commit): mesmo id carregado ⇒ segue e converge; tag anterior diferente ⇒ deploy normal; Worker ligado com a mesma tag e outro id ⇒ E_SAME_COMMIT_REDEPLOY', async () => {
+test('achado de 27/11/2026: tarefas no id do pacote ⇒ segue e converge (clássico: digest do Config; containerd: o id é um blob do pacote, senão recusa por cautela); tag anterior diferente ⇒ deploy normal; Worker ligado com a mesma tag e outro id ⇒ E_SAME_COMMIT_REDEPLOY sem load', async () => {
   const same = world();
-  same.scenario.services.set('gmn_gmn-web', { ...baseService('gmn_gmn-web', `gmn-web:${same.tag}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(same)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
-  same.scenario.specUnchanged = true;
-  same.scenario.updateStates = ['stale-new-image'];
+  sameCommitWeb(same);
   const ok = await deploy(same);
   assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
+  const containerdTag = `producao-${SHA40}`;
+  const manifest = manifestFor(containerdTag);
+  const containerdOk = world();
+  sameCommitWeb(containerdOk);
+  containerdOk.scenario.loadedImages = containerdImages(containerdTag);
+  containerdOk.scenario.listing = `${listingFor(manifest, containerdOk.scenario.configs)}${listLine('-', 900, `blobs/sha256/${CONTAINERD_ID_WEB.slice(7)}`)}\n${listLine('-', 900, `blobs/sha256/${CONTAINERD_ID_WORKER.slice(7)}`)}\n`;
+  containerdOk.scenario.runningImageIds = new Map([['gmn_gmn-web', CONTAINERD_ID_WEB]]);
+  const viaBlob = await deploy(containerdOk);
+  assert.equal(viaBlob.outcome.exitCode, 0, String(viaBlob.outcome.stderr));
+  const containerdUnknown = world();
+  sameCommitWeb(containerdUnknown);
+  containerdUnknown.scenario.loadedImages = containerdImages(containerdTag);
+  containerdUnknown.scenario.runningImageIds = new Map([['gmn_gmn-web', CONTAINERD_ID_WEB]]);
+  const unknown = await deploy(containerdUnknown);
+  refusedWith(unknown, 'ERRO E_SAME_COMMIT_REDEPLOY');
+  assert.ok(!changesTags(unknown));
   const older = world();
   older.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
   older.scenario.runningImageIds = new Map([['gmn_gmn-web', OTHER_IMAGE_ID]]);
@@ -844,13 +870,29 @@ test('achado de 27/11/2026 (redeploy do mesmo commit): mesmo id carregado ⇒ se
   assert.equal(normal.outcome.exitCode, 0, String(normal.outcome.stderr));
   const worker = world();
   withWorkerReplicas(worker, 1);
-  worker.scenario.services.set('gmn_gmn-web', { ...baseService('gmn_gmn-web', `gmn-web:${worker.tag}`, 1, { Env: [`GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS=${trustValueOf(worker)}`] }), UpdateStatus: { State: 'completed', StartedAt: '2026-11-01T00:00:00Z' } });
+  sameCommitWeb(worker);
   worker.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:${worker.tag}`, 1));
-  worker.scenario.specUnchanged = true;
   worker.scenario.runningImageIds = new Map([['gmn_gmn-worker', OTHER_IMAGE_ID]]);
   const refused = await deploy(worker);
   refusedWith(refused, 'ERRO E_SAME_COMMIT_REDEPLOY');
-  assert.ok(!stackDeployed(refused));
+  assert.ok(!changesTags(refused) && !stackDeployed(refused));
+});
+
+test('revisão do PR #82 (item 2): só contam tarefas com CurrentState Running E com a ref da tag nova; tarefa em transição (Preparing/Starting), sem contêiner ou ainda na ref anterior não dispara a recusa', async () => {
+  const cases: ReadonlyArray<readonly [string, { state?: string; image?: string; imageId?: string | null }]> = [
+    ['Preparing', { state: 'Preparing 2 seconds ago', imageId: OTHER_IMAGE_ID }],
+    ['Starting', { state: 'Starting 1 second ago', imageId: OTHER_IMAGE_ID }],
+    ['sem contêiner', { imageId: null }],
+    ['ref anterior', { image: `gmn-web:producao-${OTHER_SHA40}`, imageId: OTHER_IMAGE_ID }],
+  ];
+  for (const [label, task] of cases) {
+    const w = world();
+    sameCommitWeb(w);
+    w.scenario.preDeployTasks = new Map([['gmn_gmn-web', task]]);
+    const r = await deploy(w);
+    assert.equal(r.outcome.exitCode, 0, `${label}: ${String(r.outcome.stderr)}`);
+    assert.ok(loaded(r), `${label}: segue para o load`);
+  }
 });
 
 test('achado de 27/11/2026 (corrida da PD-02): redis recém-criado (primeiro deploy) ou trocado que fica 1/1 alguns segundos depois do web ⇒ o receptor ESPERA (relógio injetado, 5 s entre consultas) e o deploy passa; redis ainda 1/1 na hora não espera nada', async () => {
@@ -869,21 +911,39 @@ test('achado de 27/11/2026 (corrida da PD-02): redis recém-criado (primeiro dep
   assert.equal((await deploy(changed)).outcome.exitCode, 0);
 });
 
-test('achado de 27/11/2026 (corrida da PD-02): redis que nunca fica 1/1 ⇒ E_POSTDEPLOY_CHECK PD-02 (saída 64) depois de esperar 10 min, sem instalar; a ordem das verificações não muda (web fora ⇒ PD-01)', async () => {
+test('achado de 27/11/2026 + revisão do PR #82 (itens 4 e 5): redis que nunca fica 1/1 ⇒ E_POSTDEPLOY_CHECK PD-02 (saída 64) quando vence o orçamento ÚNICO de 12 min depois do stack deploy (web + redis), sem instalar; cada consulta tem prazo ≤ o que resta; a ordem das verificações não muda (web fora ⇒ PD-01)', async () => {
   const never = world();
   never.scenario.redisNotReadyLs = Number.POSITIVE_INFINITY;
   const r = await deploy(never);
   refusedWith(r, 'ERRO E_POSTDEPLOY_CHECK PD-02');
   assert.equal(r.outcome.exitCode, 64);
-  const baseline = await deploy(world());
-  assert.ok(r.clock.slept - baseline.clock.slept >= 10 * 60_000, 'esperou o prazo inteiro do redis');
+  assert.equal(r.clock.slept, POST_DEPLOY_BUDGET, 'web + redis dividem os 12 min; nunca passam deles');
   assert.ok(!fs.existsSync(installedPath(never)));
+  const waits = callsAfterDeploy(r).filter((call) => call.program === 'docker' && call.args[0] === 'service' && call.args[1] === 'ls');
+  assert.ok(waits.length > 100, 'consultou o redis durante o prazo');
+  assert.ok(waits.every((call) => call.timeoutMs <= 60_000));
+  assert.ok(Math.min(...waits.map((call) => call.timeoutMs)) <= 5_000, 'perto do fim, o prazo da consulta é o que resta do orçamento');
   const webDown = world();
   webDown.scenario.redisNotReadyLs = Number.POSITIVE_INFINITY;
   webDown.scenario.afterDeploy = (services) => void ((services.get('gmn_gmn-web') as { running: string }).running = 'down');
   refusedWith(await deploy(webDown), 'ERRO E_POSTDEPLOY_CHECK PD-01');
 });
 
+test('revisão do PR #82 (item 4): web que nunca converge ⇒ E_CONVERGE_TIMEOUT ao fim dos MESMOS 12 min (nada sobra para o redis), consultas com prazo ≤ o que resta; web que leva quase tudo deixa só o resto para o redis', async () => {
+  const slow = world();
+  slow.scenario.updateStates = ['updating'];
+  const r = await deploy(slow);
+  refusedWith(r, 'ERRO E_CONVERGE_TIMEOUT');
+  assert.equal(r.clock.slept, POST_DEPLOY_BUDGET);
+  const polls = callsAfterDeploy(r).filter((call) => call.program === 'docker' && call.args[0] === 'service' && call.args[1] === 'inspect');
+  assert.ok(polls.every((call) => call.timeoutMs <= 60_000) && Math.min(...polls.map((call) => call.timeoutMs)) <= 5_000);
+  const late = world();
+  late.scenario.updateStates = [...Array.from({ length: 140 }, () => 'updating'), 'completed'];
+  late.scenario.redisNotReadyLs = Number.POSITIVE_INFINITY;
+  const lateRun = await deploy(late);
+  refusedWith(lateRun, 'ERRO E_POSTDEPLOY_CHECK PD-02');
+  assert.equal(lateRun.clock.slept, POST_DEPLOY_BUDGET, 'o redis só teve o que sobrou dos 12 min');
+});
 
 test('P9-D10 cada PD-01 a PD-08 reprovado ⇒ E_POSTDEPLOY_CHECK <PD-xx> (saída 64), e a lista não é instalada', async () => {
   type Breaker = (services: Map<string, import('./helpers/deploy-receiver-fakes').FakeService>, w: World) => void;
