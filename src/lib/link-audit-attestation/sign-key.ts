@@ -310,7 +310,11 @@ function isPbes2(der: Buffer): boolean {
 
 /** PBKDF2-HMAC-SHA256: recomendação atual da OWASP. Provisório até o runbook da W5. */
 export const MIN_PBKDF2_ITERATIONS = 600_000;
-/** scrypt (N, com r = 8 e p = 1): recomendação atual da OWASP. Provisório até o runbook da W5. */
+/**
+ * scrypt (N, com r = 8 e p = 1): recomendação atual da OWASP; só o limiar do aviso. O runbook do custodiante (§4.1) fixou PBKDF2: com r = 8,
+ * N ≥ 2^17 pede cerca de 128 MiB e passa do limite padrão de 32 MiB do scrypt no OpenSSL, então nem o `openssl pkcs8` gera nem o
+ * `createPrivateKey` deste módulo decifra a chave (achado A-01 do ensaio W5.3, 09/12/2026).
+ */
 export const MIN_SCRYPT_COST = 2 ** 17;
 const PBKDF2_OID = Buffer.from('06092a864886f70d01050c', 'hex');
 const SCRYPT_OID = Buffer.from('06092b06010401da47040b', 'hex');
