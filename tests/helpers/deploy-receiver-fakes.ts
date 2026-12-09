@@ -138,10 +138,10 @@ export interface DockerScenario {
    */
   redisNotReadyLs?: number;
   /**
-   * Tarefa de cada serviço ANTES do `stack deploy` (serviço → ajustes): `state` = `CurrentState` (ex.: `Preparing …`), `image` = a ref da
-   * tarefa, `imageId` = o id da imagem do contêiner (`null` = tarefa ainda sem contêiner). Depois do deploy, o comportamento normal.
+   * Tarefa de cada serviço ANTES do `stack deploy` (serviço → ajustes): `state` = `CurrentState` (ex.: `Preparing …`) e `image` = a ref da
+   * tarefa. Depois do deploy, o comportamento normal.
    */
-  preDeployTasks?: Map<string, { state?: string; image?: string; imageId?: string | null }>;
+  preDeployTasks?: Map<string, { state?: string; image?: string }>;
 }
 
 /** O que um `docker stack config|deploy` recebeu: os `-c` e os bytes de cada um NO MOMENTO da chamada. */
@@ -237,7 +237,7 @@ export class FakeRunner implements ProcessRunner {
   readonly composeCalls: ComposeCall[] = [];
   private polls = 0;
   private lastState = 'completed';
-  private readonly taskImages = new Map<string, string | null>();
+  private readonly taskImages = new Map<string, string>();
   private readonly containers = new Map<string, string>();
   private deployed = false;
   private lsAfterDeploy = 0;
@@ -316,8 +316,7 @@ export class FakeRunner implements ProcessRunner {
     const image = fresh ? service.Spec.TaskTemplate.ContainerSpec.Image : this.oldWebImage;
     const id = `t${sha256(name).slice(0, 24)}`;
     const override = this.deployed ? undefined : this.scenario.preDeployTasks?.get(name);
-    const imageId = fresh ? (this.scenario.runningImageIds?.get(name) ?? this.scenario.loadedImages.get(image)?.Id ?? OLD_IMAGE_ID) : OLD_IMAGE_ID;
-    this.taskImages.set(id, override?.imageId !== undefined ? override.imageId : imageId);
+    this.taskImages.set(id, fresh ? (this.scenario.runningImageIds?.get(name) ?? this.scenario.loadedImages.get(image)?.Id ?? OLD_IMAGE_ID) : OLD_IMAGE_ID);
     return result(0, `${JSON.stringify({ ID: id, Image: override?.image ?? image, CurrentState: override?.state ?? 'Running 3 seconds ago', DesiredState: 'Running' })}\n`);
   }
 
@@ -325,7 +324,6 @@ export class FakeRunner implements ProcessRunner {
   private objectInspect(type: string, id: string): RunResult {
     if (type === 'task') {
       if (!this.taskImages.has(id)) return result(1, '', 'Error: No such task');
-      if (this.taskImages.get(id) === null) return result(0, '""\n');
       const container = sha256(`contêiner ${id}`);
       this.containers.set(container, id);
       return result(0, `${JSON.stringify(container)}\n`);

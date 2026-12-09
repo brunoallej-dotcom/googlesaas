@@ -66,22 +66,18 @@ export interface RedeployTarget {
 const runsRef = (task: RunningTask, ref: string): boolean => RUNNING_STATE.test(task.CurrentState) && isImageRef(task.Image, ref);
 
 /**
- * Achado de 27/11/2026 (redeploy do mesmo commit) e revisão do PR #82 (item 1): o build das imagens não é reprodutível, então o mesmo commit traz
- * OUTRA imagem sob a MESMA tag `<ambiente>-<sha40>`. O `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não
- * atualizaria nada; pior, se o `docker load` já tivesse rodado, a tag local apontaria para a imagem nova enquanto a tarefa roda a antiga, e um
- * reinício posterior da tarefa subiria a nova sem PD-01..PD-08. Por isso a decisão vem ANTES de qualquer carga: para o web e o Worker que já
- * existem com a tag nova, cada tarefa Running nessa ref, com contêiner, tem de rodar a imagem do PACOTE (`isBundleImage`, pelo `manifest.json`
- * e pela listagem, sem carregar nada); senão `E_SAME_COMMIT_REDEPLOY`, sem tocar em tag. Tarefa em transição, sem contêiner ou em outra ref não
- * conta. Falha de consulta ⇒ `E_INTERNAL`.
+ * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82: o build das imagens não é reprodutível, então o mesmo commit traz OUTRA
+ * imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não atualizaria
+ * nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem PD-01..PD-08. Regra,
+ * PELA TAG e incondicional (sem comparar ids de imagem): antes do passo 9 (nada carregado, nenhuma tag tocada), se o web ou o Worker existe e
+ * alguma tarefa dele com `CurrentState` Running roda a tag nova (com ou sem `@sha256:`), `E_SAME_COMMIT_REDEPLOY`. Qualquer redeploy do mesmo
+ * commit precisa de um commit novo na `main`. Tarefa em transição ou em outra ref não conta. Falha de consulta ⇒ `E_INTERNAL`.
  */
-export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], isBundleImage: (ref: string, imageId: string) => boolean, deps: ReceiverDeps): Promise<void> {
+export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], deps: ReceiverDeps): Promise<void> {
   for (const { service, ref } of targets) {
-    if (service === null || !isImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, ref)) continue;
-    const tasks = (await runningTasks(service.Spec.Name, 'E_INTERNAL', deps)).filter((task) => runsRef(task, ref));
-    for (const task of tasks) {
-      const running = await taskImageId(task.ID, 'E_INTERNAL', deps);
-      if (running !== null && !isBundleImage(ref, running)) throw new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} already runs this tag with an image that is not the bundle's`);
-    }
+    if (service === null) continue;
+    const tasks = await runningTasks(service.Spec.Name, 'E_INTERNAL', deps);
+    if (tasks.some((task) => runsRef(task, ref))) throw new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} already runs a task on this commit's tag`);
   }
 }
 

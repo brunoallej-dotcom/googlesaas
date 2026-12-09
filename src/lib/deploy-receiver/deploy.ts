@@ -1,6 +1,6 @@
 import nodePath from 'node:path';
 import type { ReceiverConfig } from './args';
-import { checkBundle, isBundleImage, listBundle, loadBundle } from './bundle';
+import { imageTag, listBundle, loadBundle } from './bundle';
 import { ReceiverError } from './codes';
 import { deadlineIn, POST_DEPLOY_BUDGET_MS, refuseSameCommitRedeploy, snapshotOf, waitForConvergence } from './converge';
 import { dockerRootDir, inspectService, runProgram } from './docker';
@@ -150,14 +150,14 @@ export async function runDeploy(command: DeployCommand, config: ReceiverConfig, 
   await checkWorkerDrift(config, host, deps); // 7
   const listing = await listBundle(bundle.file, deps); // 8: membros do pacote, sem carregar nada
   await checkDisk(listing.uncompressedBytes, deps); // 8
-  const checked = await checkBundle(bundle.file, listing, config.env, command.sha40, deps); // 9.1 a 9.3: nada carregado
   const webService = `${config.stackName}_gmn-web`;
+  const tag = imageTag(config.env, command.sha40);
   const redeployTargets = [
-    { service: await inspectService(webService, 'E_INTERNAL', deps), ref: checked.webRef },
-    { service: await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps), ref: checked.workerRef },
+    { service: await inspectService(webService, 'E_INTERNAL', deps), ref: `gmn-web:${tag}` },
+    { service: await inspectService(`${config.stackName}_gmn-worker`, 'E_INTERNAL', deps), ref: `gmn-worker:${tag}` },
   ];
-  await refuseSameCommitRedeploy(redeployTargets, (ref, imageId) => isBundleImage(checked, ref, imageId), deps); // 9a: ANTES de qualquer carga
-  const images = await loadBundle(checked, deps); // 9.4
+  await refuseSameCommitRedeploy(redeployTargets, deps); // 8a: pela tag, ANTES de qualquer carga (revisão do PR #82)
+  const images = await loadBundle(bundle.file, listing, config.env, command.sha40, deps); // 9
   const before = snapshotOf(await inspectService(webService, 'E_INTERNAL', deps));
   const env = stackEnvironment(host, stack, images.tag, trust.value, deps.childPath);
   // a lista nova fica PENDENTE antes do stack deploy (o serviço pode rodar com ela mesmo se o deploy falhar depois); promovida no passo 14
