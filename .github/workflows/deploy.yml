@@ -40,12 +40,14 @@ jobs:
     name: deploy (${{ inputs.ambiente }})
     if: github.event_name == 'workflow_dispatch' && inputs.acao == 'deploy' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Orçamento do job (revisão do PR #82): todo passo tem `timeout-minutes`, e o do job cobre a soma com folga para a preparação do runner.
+    # Orçamento ESTIMADO do job (revisão do PR #82): todo passo tem `timeout-minutes` e o job = soma dos passos + 10.
     #   CI verde 3 + cabeça 3 + checkout 5 + build 30 + pacote 15 + hashes 2 + ssh 2 + upload 30 (3 GiB a ≥ 1,7 MB/s) + cabeça 3
-    #   + receptor deploy 100 (pior caso do receptor: `deployWorstCaseMs` em src/lib/deploy-receiver/deploy.ts, ~93 min com até 2 réplicas
-    #   do Worker) + verificação externa 5 (prazo próprio de 2 min) + limpeza 2 + resumo 3 + resumo recusado 3 = 206 ⇒ 220.
-    # O receptor sempre responde antes do corte do passo dele, e os passos `if: always()` (limpeza, resumo) ainda cabem no job.
-    timeout-minutes: 220
+    #   + receptor deploy 102 (= ⌈deployWorstCaseMs(MAX_WORKER_REPLICAS = 4) + 5⌉ = ⌈96,5 + 5⌉; src/lib/deploy-receiver/deploy.ts e
+    #   host-vars.ts) + verificação externa 5 (prazo próprio de 2 min) + limpeza 2 + resumo 3 + resumo recusado 3 = 208, + 10 = 218.
+    # O pior caso do receptor soma os prazos dos filhos dele (5 min por leitura do pacote, 15 min de docker load, 30 s de stdin por
+    # intervalo sem dados…), que são estimativas, não medições: a duração real do docker load com cache frio ainda tem de ser medida
+    # (runbook §2). Conferido em tests/deploy-workflow.test.ts.
+    timeout-minutes: 218
     environment: ${{ inputs.ambiente }}
     # As permissões do job SUBSTITUEM as do workflow: `actions: read` lista as execuções do ci.yml no SHA exato (passo 1).
     permissions:
@@ -157,7 +159,7 @@ jobs:
           echo "o commit ainda é a cabeça da main"
 
       - name: Receptor - deploy (lista de confiança no stdin)
-        timeout-minutes: 100
+        timeout-minutes: 102
         id: deploy
         env:
           GMN_BUILD_SUPABASE_URL: ${{ secrets.GMN_BUILD_SUPABASE_URL }}

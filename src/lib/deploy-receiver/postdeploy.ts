@@ -100,10 +100,13 @@ function checkWorkerMounts(worker: ServiceInfo): void {
   if (mounts.join('\n') !== [...WORKER_MOUNTS].sort().join('\n')) throw fail('PD-05', 'worker mounts');
 }
 
-/** PD-06 pela identidade EFETIVA: toda tarefa em execução do serviço roda um contêiner da imagem de id `imageId` (e há `minimum` delas). */
-async function checkTaskImages(serviceName: string, imageId: string, minimum: number, deps: ReceiverDeps): Promise<void> {
+/**
+ * PD-06 pela identidade EFETIVA: o serviço tem EXATAMENTE `expected` tarefas em execução e cada uma roda um contêiner da imagem de id `imageId`.
+ * "Exatamente" (revisão do PR #82, rodada 4) fecha o orçamento: no máximo 1 + 2 × `expected` consultas (`deployWorstCaseMs`).
+ */
+async function checkTaskImages(serviceName: string, imageId: string, expected: number, deps: ReceiverDeps): Promise<void> {
   const tasks = await runningTasks(serviceName, 'E_POSTDEPLOY_CHECK', deps);
-  if (tasks.length < minimum) throw fail('PD-06', `${serviceName} has fewer running tasks than expected`);
+  if (tasks.length !== expected) throw fail('PD-06', `${serviceName} has ${tasks.length < expected ? 'fewer' : 'more'} running tasks than expected`);
   for (const task of tasks) if ((await taskImageId(task.ID, 'E_POSTDEPLOY_CHECK', deps)) !== imageId) throw fail('PD-06', `${serviceName} task runs another image id`);
 }
 

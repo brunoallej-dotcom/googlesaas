@@ -24,9 +24,9 @@ import type { ReceiverDeps } from './ports';
  */
 
 /*
- * Prazos dos filhos (revisão do PR #82, orçamento do job): o pacote tem no máximo 3 GiB (`GMN_CI_BUNDLE_MAX_BYTES`); descompactar isso leva
- * menos de 1 min num disco comum, então 5 min por leitura do pacote e 15 min para o `docker load` ainda são folga larga. A soma de pior caso
- * do `deploy` está em `deployWorstCaseMs` (deploy.ts).
+ * Prazos dos filhos (revisão do PR #82, orçamento ESTIMADO do job): o pacote tem no máximo 3 GiB (`GMN_CI_BUNDLE_MAX_BYTES`). 5 min por
+ * leitura do pacote e 15 min para o `docker load` são estimativas, não medições: a duração real do `docker load` com cache frio será medida
+ * no próximo deploy de homologação (runbook §2). A soma de pior caso do `deploy` está em `deployWorstCaseMs` (deploy.ts).
  */
 export const GZIP_TEST_TIMEOUT_MS = 5 * 60_000;
 export const MEMBER_READ_TIMEOUT_MS = 5 * 60_000;

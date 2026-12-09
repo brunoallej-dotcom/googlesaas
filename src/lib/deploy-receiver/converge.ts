@@ -1,5 +1,5 @@
 import { ReceiverError } from './codes';
-import { inspectService, QUERY_TIMEOUT_MS, runningTasks, taskImageId, type RunningTask, type ServiceInfo } from './docker';
+import { allTasks, inspectService, QUERY_TIMEOUT_MS, runningTasks, taskImageId, type RunningTask, type ServiceInfo } from './docker';
 import type { Clock, ReceiverDeps } from './ports';
 
 /*
@@ -16,10 +16,10 @@ import type { Clock, ReceiverDeps } from './ports';
  *    id carregado no passo 9 (não só a tag).
  *
  * Revisão do PR #82 (item 4): a convergência do web e a espera do redis (postdeploy.ts) dividem UM orçamento de 12 min contado do fim do
- * `stack deploy` (relógio monotônico), e cada consulta ao Docker nesse trecho tem prazo ≤ o que resta. O receptor inteiro tem pior caso
- * calculado em `deployWorstCaseMs` (deploy.ts: soma dos prazos de cada filho, ~93 min com até 2 réplicas do Worker), menor que o
- * `timeout-minutes` do passo "Receptor - deploy" do `deploy.yml` (100), que por sua vez cabe no do job (conferido em
- * `tests/deploy-workflow.test.ts`): o receptor sempre responde uma linha do conjunto fechado antes de o job cortar a sessão.
+ * `stack deploy` (relógio monotônico), e cada consulta ao Docker nesse trecho tem prazo ≤ o que resta. O pior caso ESTIMADO do receptor
+ * inteiro é `deployWorstCaseMs` (deploy.ts: soma dos prazos de cada filho; 96,5 min com `MAX_WORKER_REPLICAS` = 4), e o passo "Receptor -
+ * deploy" do `deploy.yml` tem esse valor + 5 min, arredondado para cima (conferido em `tests/deploy-workflow.test.ts`). Os prazos dos filhos
+ * são estimativas, não medições (runbook §2: medir o docker load com cache frio).
  */
 
 /** Orçamento ÚNICO da fase depois do `stack deploy`: convergência do web + espera do redis. */
@@ -64,22 +64,32 @@ export interface RedeployTarget {
   readonly ref: string;
 }
 
+/** Estados TERMINAIS de uma tarefa do Swarm; qualquer outro (inclusive um desconhecido) conta como tarefa viva ou em transição. */
+const TERMINAL_TASK_STATES: ReadonlySet<string> = new Set(['complete', 'shutdown', 'failed', 'rejected', 'orphaned', 'remove']);
+const taskState = (task: RunningTask): string => (task.CurrentState.trim().split(/\s+/)[0] ?? '').toLowerCase();
+const isLiveTask = (task: RunningTask): boolean => !TERMINAL_TASK_STATES.has(taskState(task));
+
 /** Tarefa que de fato roda a tag nova: `CurrentState` Running E a ref da tarefa é a tag nova (revisão do PR #82, item 2). */
 const runsRef = (task: RunningTask, ref: string): boolean => RUNNING_STATE.test(task.CurrentState) && isImageRef(task.Image, ref);
 
 /**
- * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82: o build das imagens não é reprodutível, então o mesmo commit traz OUTRA
- * imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não atualizaria
- * nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem PD-01..PD-08. Regra,
- * PELA TAG e incondicional (sem comparar ids de imagem): antes do passo 9 (nada carregado, nenhuma tag tocada), se o web ou o Worker existe e
- * alguma tarefa dele com `CurrentState` Running roda a tag nova (com ou sem `@sha256:`), `E_SAME_COMMIT_REDEPLOY`. Qualquer redeploy do mesmo
- * commit precisa de um commit novo na `main`. Tarefa em transição ou em outra ref não conta. Falha de consulta ⇒ `E_INTERNAL`.
+ * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82 (rodada 4): o build das imagens não é reprodutível, então o mesmo commit
+ * traz OUTRA imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não
+ * atualizaria nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem
+ * PD-01..PD-08. Regra incondicional, sem comparar ids de imagem, logo depois do passo 8 e antes de qualquer efeito do passo 9: para o web e o
+ * Worker que existem, `E_SAME_COMMIT_REDEPLOY` se
+ *  (a) a imagem da SPEC do serviço é a tag nova (com ou sem `@sha256:`), ou
+ *  (b) alguma tarefa com estado atual NÃO terminal (consulta sem filtro de desired-state: new, pending, assigned, accepted, preparing, ready,
+ *      starting, running, ou um estado desconhecido) roda a tag nova.
+ * Tag já em uso ou em transição = commit novo obrigatório. Falha de consulta ⇒ `E_INTERNAL`.
  */
 export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], deps: ReceiverDeps): Promise<void> {
   for (const { service, ref } of targets) {
     if (service === null) continue;
-    const tasks = await runningTasks(service.Spec.Name, 'E_INTERNAL', deps);
-    if (tasks.some((task) => runsRef(task, ref))) throw new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} already runs a task on this commit's tag`);
+    const refuse = (why: string): ReceiverError => new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} ${why}`);
+    if (isImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, ref)) throw refuse("spec already uses this commit's tag");
+    const tasks = await allTasks(service.Spec.Name, 'E_INTERNAL', deps);
+    if (tasks.some((task) => isLiveTask(task) && isImageRef(task.Image, ref))) throw refuse("has a non-terminal task on this commit's tag");
   }
 }
 

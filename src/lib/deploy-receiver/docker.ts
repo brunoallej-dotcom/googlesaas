@@ -127,6 +127,15 @@ export async function runningTasks(serviceName: string, code: ReceiverCode, deps
 }
 
 /**
+ * TODAS as tarefas de um serviço (`docker service ps` SEM filtro de desired-state; revisão do PR #82, rodada 4): inclusive as que o Swarm
+ * já mandou parar mas ainda estão de pé (DesiredState Shutdown, CurrentState Running) e as em transição.
+ */
+export async function allTasks(serviceName: string, code: ReceiverCode, deps: Pick<ReceiverDeps, 'runner' | 'log' | 'childPath'>): Promise<RunningTask[]> {
+  const raw = await dockerQuery(['service', 'ps', '--no-trunc', '--format', '{{json .}}', serviceName], `docker service ps (all) ${serviceName}`, code, deps);
+  return parseJsonLines(raw, TaskLineSchema, code, 'docker service ps');
+}
+
+/**
  * A identidade EFETIVA da imagem de uma tarefa (revisão do PR #70): o id da imagem do contêiner dela (`docker inspect` da tarefa ⇒ id do
  * contêiner ⇒ `docker inspect` do contêiner ⇒ `.Image`), não só a tag. `null` se a tarefa ainda não tem contêiner.
  */
