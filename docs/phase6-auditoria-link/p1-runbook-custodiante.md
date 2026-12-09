@@ -205,18 +205,26 @@ Nesses casos:
 
 ## 4. Chave K1: gerar, cifrar e conferir o perfil (D11, D15.4)
 
-### 4.1 Parâmetros fixados (D15.4)
+### 4.1 Parâmetros fixados (D15.4, com a correção do achado A-01 de 09/12/2026)
 
 | Item | Valor obrigatório |
 |---|---|
 | Recipiente | PKCS#8 cifrado (PEM "ENCRYPTED PRIVATE KEY"), PBES2; o `sign` recusa texto claro (`SECRET_NOT_ENCRYPTED`) e PBES1 (`SIGN_KEY_UNPROTECTED`) |
-| KDF | **scrypt, N = 2^17 (131072), r = 8, p = 1** (`MIN_SCRYPT_COST`, `sign-key.ts:314`) |
+| KDF | **PBKDF2 com PRF HMAC-SHA256 e ≥ 600 000 iterações** (`MIN_PBKDF2_ITERATIONS`, `sign-key.ts:312`) |
 | Cifra | **AES-256-CBC** |
-| Alternativa (só se o scrypt não estiver disponível) | PBKDF2 com PRF **HMAC-SHA256** e **≥ 600 000** iterações (`MIN_PBKDF2_ITERATIONS`, `sign-key.ts:312`) |
+| scrypt | **não usar** (nota abaixo) |
 | Frase | **diceware de 7 ou mais palavras**, sorteadas com dados físicos numa lista diceware publicada; escrita só em papel, guardada longe das mídias |
 
-O aviso `Aviso (KDF): …` do `sign` (`sign-key.ts:354-360`) confere só o custo N ou as iterações; **não** confere `r`, `p`,
-PRF nem cifra. Por isso a conferência completa do §4.4 é obrigatória antes de qualquer uso.
+> **Por que não o scrypt (achado A-01 do ensaio W5.3, 09/12/2026).** O perfil anterior (scrypt N = 2^17, r = 8, p = 1) não é
+> utilizável com o OpenSSL 3: com r = 8, N = 2^17 pede cerca de 128 MiB, e o limite padrão de memória do scrypt no OpenSSL é de
+> 32 MiB. A geração falha (`openssl pkcs8` não tem opção para subir o limite: `memory limit exceeded` / `invalid scrypt
+> parameters`), e a decifragem também: o `sign` abre a chave com `createPrivateKey` do Node (`sign-key.ts:390`, sem opção de
+> memória), que usa o mesmo OpenSSL com o limite padrão, então uma chave scrypt N = 2^17 seria recusada como frase errada
+> (`SIGN_KEY_REJECTED`, `sign-key.ts:420-421`). Com r = 8, o maior N que cabe é 2^14, bem abaixo da recomendação. Um scrypt com N
+> abaixo de 2^17 continua recebendo o aviso do `sign` (`MIN_SCRYPT_COST`, `sign-key.ts:318`) e **não deve ser usado**.
+
+O aviso `Aviso (KDF): …` do `sign` (`sign-key.ts:358-364`) confere só as iterações (ou o custo N); **não** confere o PRF nem a
+cifra. Por isso a conferência completa do §4.4 é obrigatória antes de qualquer uso.
 
 ### 4.2 Duas cerimônias, separadas
 
@@ -243,7 +251,7 @@ nunca sobrescreve:
   test ! -e "$PASTA" || { echo "PARE: a pasta da chave já existe; nada foi feito"; exit 1; }
   mkdir -m 0700 "$PASTA"     # sem -p: falha se a pasta já existir (corrida entre o teste e o mkdir)
   openssl genpkey -algorithm ed25519 | \
-    openssl pkcs8 -topk8 -v2 aes-256-cbc -scrypt -scrypt_N 131072 -scrypt_r 8 -scrypt_p 1 > "$ARQ"
+    openssl pkcs8 -topk8 -v2 aes-256-cbc -v2prf hmacWithSHA256 -iter 600000 > "$ARQ"
   chmod 0600 "$ARQ"
   stat -c '%a %h %U' "$PASTA" "$ARQ" )
 echo "código de saída: $?"
@@ -257,8 +265,8 @@ echo "código de saída: $?"
   Uma pasta de chave que já existia nunca é apagada para "abrir caminho".
 - A chave em claro só passa pelo pipe (memória), nunca por disco. A frase é pedida pelo `openssl pkcs8` no terminal, duas vezes.
   **Nunca** use `-passout` nem `-passin` com valor: ficaria em `ps`, no histórico e em `/proc`.
-- Alternativa PBKDF2 (§4.1): troque `-scrypt -scrypt_N 131072 -scrypt_r 8 -scrypt_p 1` por `-v2prf hmacWithSHA256 -iter 600000`
-  (ou mais).
+- `-iter` pode ser maior que 600 000, nunca menor; `-v2prf hmacWithSHA256` é obrigatório (sem ele o PRF é HMAC-SHA1). **Não** use
+  `-scrypt` (§4.1, achado A-01).
 - Pública para a lista (32 bytes em base64url; a frase é pedida de novo):
 
 ```
@@ -277,24 +285,23 @@ Não pede a frase: os parâmetros do PBES2 ficam em claro no `EncryptedPrivateKe
 cifrada (o `[HEX DUMP]` dos `OCTET STRING`), que não devem ser copiados para lugar nenhum. O `asn1parse` mostra os INTEGER em
 **hexadecimal**. Esperado, nesta ordem:
 
-| Linha | Perfil scrypt (obrigatório) | Perfil PBKDF2 (alternativa) |
-|---|---|---|
-| esquema | `OBJECT :PBES2` | `OBJECT :PBES2` |
-| KDF | `OBJECT :id-scrypt` | `OBJECT :PBKDF2` |
-| custo | `INTEGER :020000` (N = 0x020000 = 131072 = 2^17) | `INTEGER :0927C0` ou maior (0x0927C0 = 600 000 iterações) |
-| depois do custo | `INTEGER :08` (r = 8) e `INTEGER :01` (p = 1) | — |
-| PRF | — | `OBJECT :hmacWithSHA256` (**ausente = HMAC-SHA1 padrão: recusar**) |
-| cifra | `OBJECT :aes-256-cbc` | `OBJECT :aes-256-cbc` |
+| Linha | Perfil PBKDF2 (obrigatório) |
+|---|---|
+| esquema | `OBJECT :PBES2` |
+| KDF | `OBJECT :PBKDF2` |
+| custo | `INTEGER :0927C0` ou maior (0x0927C0 = 600 000 iterações) |
+| PRF | `OBJECT :hmacWithSHA256` (**ausente = HMAC-SHA1 padrão: recusar**) |
+| cifra | `OBJECT :aes-256-cbc` |
 
-Um INTEGER a mais logo depois de r/p ou das iterações é o `keyLength` opcional (para AES-256, `:20` = 32 bytes). Qualquer outra
-coisa (outro OID, N menor, r ≠ 8, p ≠ 1, PRF ausente ou SHA-1, outra cifra): **não use a chave**. Como ela ainda não foi
+Um INTEGER a mais logo depois das iterações é o `keyLength` opcional (para AES-256, `:20` = 32 bytes). Qualquer outra coisa
+(`OBJECT :id-scrypt`, que é o perfil que **não** se usa (§4.1); outro OID; menos de 600 000 iterações; PRF ausente ou SHA-1; outra
+cifra): **não use a chave**. Como ela ainda não foi
 registrada na lista, destrua-a (§10) e gere outra pelo §4.3, com a conferência de novo. Registrar no livro só as linhas de OID e
 de INTEGER.
 
-> **Ponto a confirmar no ensaio (W5.3).** Esta fatia não executou os comandos acima: é só documentação, e o ambiente de
-> desenvolvimento bloqueia arquivos de chave, como deve ser. O formato exato das linhas do `asn1parse` (rótulos dos OIDs, forma
-> dos INTEGER) fica confirmado no ensaio com a chave descartável, e a saída filtrada vai para o relatório. Se divergir desta
-> tabela, o relatório registra a forma real e este runbook é corrigido antes da cerimônia real.
+> **Confirmado no ensaio (W5.3, 09/12/2026).** Com a chave descartável gerada pelo §4.3 (PBKDF2), o `asn1parse` filtrado mostrou,
+> nesta ordem, `OBJECT :PBES2`, `OBJECT :PBKDF2`, `INTEGER :0927C0`, `OBJECT :hmacWithSHA256` e `OBJECT :aes-256-cbc` (sem o
+> `keyLength` opcional), igual à tabela. A saída filtrada vai para o relatório do ensaio (S-07).
 
 ## 5. Cópias da chave real (D15.2)
 
