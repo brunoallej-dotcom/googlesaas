@@ -22,7 +22,7 @@
 | R1 | ADR-0002: confirmação de resultados pelo livro de cabeças (fase C do resultado só pelo autor) | W0 (§16.17 revisada), W1, W3 | W2 | ✅ R1.1–R1.6 mergeadas (#39, #41, #45, #46, #49 e o PR da R1.6); portão da R1 satisfeito no código, nada implantado |
 | R2 | Resultado confirmado registra a proveniência que o atestou (`headSeq`, `headSealSha256`, `keyIds`); `UNAUTHENTICATED` na releitura ⇒ revisão humana | W3, R1 | W4 | ✅ R2.1 (#55: prova na avaliação, campo gravado e validado) e R2.2 (reconferência na releitura, porta, estado e rótulos na interface) neste PR; portão da R2 satisfeito no código, nada implantado |
 | W4 | CLI `sign` (manifesto `v2`) | W1, W3, decisões §13.2 itens 1, 2 e 4 (tomadas: D10, D11, D12/D14) | — | ✅ W4.1 (#38), W4.2 (#40), W4.3 (#42), W4.4 (#44), W4.5 (#48) e W4.6 (#50) mergeadas; artefato único reproduzível, conferido no CI sob `--permission` |
-| W5 | Procedimento, dossiê e ensaio ponta a ponta em homologação com chave descartável | W4, R1, R2 | — | 🟡 W5.1 (documentação, PR #58) ✅; W5.2a (PR #59) ✅; W5.2b (coleta SIMULADA) ✅; resta da W5.2 só o canal de entrega pelo CI, agora nas fatias P9.3b e P9.5 (P-9 decidido em 23/11/2026, seção "Deploy pelo CI (P-9)"); W5.3 (ensaio em homologação) a seguir, depois da P9.4 e da pilha de homologação |
+| W5 | Procedimento, dossiê e ensaio ponta a ponta em homologação com chave descartável | W4, R1, R2 | — | 🟡 W5.1 (documentação, PR #58) ✅; W5.2a (PR #59) ✅; W5.2b (coleta SIMULADA) ✅; o resto da W5.2 (o canal de entrega pelo CI) entrou nas fatias P9.3b e P9.5 (✅ PRs #72 e #74; seção "Deploy pelo CI (P-9)"); W5.3 (ensaio em homologação) a seguir, na pilha `gmn-hml`, com a entrega pelo canal |
 | W6 | Coleta LIVE nova da AUD-001 (fora do código) | W5 + autorização escrita específica (**dada em 20/11/2026, D16**) | — | ⬜ autorizada; roda depois do ensaio da W5 |
 
 Ordem prática: W0 → {W1 ∥ W3} → {W2 ∥ R1} → {R2 ∥ W4} → W5 → W6. A R1 espera a W3 porque as duas mexem nos validadores da
@@ -426,7 +426,7 @@ interface (`audit-page/validators.ts`).
     grants largos (o Node concede a subárvore inteira de uma pasta); decidir entre a linha larga (`--allow-fs-read=/`, escrita só na cópia do
     servidor) e uma conferência que não dependa do `lstat` das pastas acima. **Decidido na W5.1 (manager, sob a delegação D15):**
     a linha larga, com `--allow-fs-read=/` como único grant de leitura e escrita só em `<seals-dir>/_closures`
-    (`p1-runbook-custodiante.md` §9); o código ainda recusa `/` (pendência W5.2-2 abaixo).
+    (`p1-runbook-custodiante.md` §9); o código passou a aceitar essa linha na W5.2a (PR #59).
 - **Fatias (22/11/2026, manager; um PR por fatia):**
 
   | Fatia | Entrega | Status |
@@ -434,13 +434,14 @@ interface (`audit-page/validators.ts`).
   | W5.1 | Documentação, sem código: `p1-runbook-custodiante.md` (estação, artefato, linha exata do `sign`, chave K1 e conferência do perfil do KDF, cópias, fluxo, aceite de risco, `close-key`, destruição da chave do ensaio, suplente), `p1-runbook-conferente.md`, `p1-modelo-dossie.md` (partes A e B, aceite formal de risco), `p1-livro-de-manifestos.md` (formato e conferência periódica), `p1-canal-de-entrega-manifestos.md` (requisitos RC-01 a RC-10 e procedimento do canal pelo CI) e `p1-relatorio-ensaio-modelo.md` (roteiro do ensaio e verificação de entrada da nota 6 da R2.1) | ✅ PR #58 |
   | W5.2a | Itens 1 e 2 das pendências abaixo: D15.6(d) (`operator = custodiante` marca `requiresLaterReview`) e o `close-key` sob `--permission` com a linha larga, exercitado no CI; notas e histórico do hash do artefato na spec do P1 §5.5.1 | ✅ PR #59 |
   | W5.2b | Item 4 das pendências abaixo: coleta SIMULADA para o ensaio (spec do P1 §5.7, D15.8). Entregue: `--simulated` no CLI de coleta, só com `GMN_LINK_AUDIT_HOMOLOGATION=1` no ambiente do comando (nunca lê arquivo de ambiente, nunca cria provedor real); dados sintéticos fixos ("Empresa de Ensaio", FID `0x0:0xe5a10`, CID `940560`); runtime que grava só com `homologation: true`, só com o gerador sintético e só com a identidade sintética; marca persistente `provider: "SIMULATED"` + `simulated: true` na captura (dentro do hash, sem mudar o formato do pacote nem do manifesto `v2`) e no relatório; simulada e real nunca na mesma auditoria; `export` que recusa a captura simulada (`EXPORT_SIMULATED_CAPTURE`) salvo com `--simulated` + a trava, em duas camadas (CLI e módulo); marca também no pacote (`simulated: true`, dentro do `packageSha256`, ausente nos reais) e `sign` que só assina pacote simulado com a opção própria `--simulated` (aviso "SIMULADA — ensaio" na confirmação; revisão do PR #62); relatório e telas atribuindo os dados ao gerador sintético, nunca ao Serper; pré-checagem de mistura que falha fechada; leitor e telas das evidências com "SIMULADA — ensaio"; bloqueio `SIMULATED_EVIDENCE` na prévia (`BLOCKING` sem a trava no servidor, `WARNING` com ela), que impede a finalização e a conclusão de pendente fora da homologação; a `stack.yml` de produção não declara a trava (teste). Testes `tests/link-audit-simulated-collection.test.ts` e `tests/link-audit-simulated-guards.test.ts` (zero rede por armadilhas, mutações à mão: cada camada morre sozinha); hash do artefato refeito no merge com a W5.2a (`78de412e…`) e depois da revisão do PR #62 (`37797893…`, e `2fbf9851…` na confirmação dela); confirmação da revisão: reserva exclusiva do modo da auditoria (`audit-mode.json`; a resposta paga que não grava, por qualquer motivo, vai para um arquivo novo da quarentena `_quarentena-resgate-live`, fora das auditorias, com recuperação manual), nenhuma atribuição ao Serper no simulado (base, relatório, prévia e telas) e chaves de ensaio com o prefixo reservado `ensaio-` (`sign --simulated` só com elas, `sign` real nunca, servidor sem a trava recusa a lista); limite declarado: o SIMULATED da Onda 4B sem gravação não exige a trava e nenhum CLI ou rota o alcança (teste estático); roteiro do ensaio (S-02, S-03, PC-5 para S-12/S-13, AT-W5-08, D-02) e runbooks atualizados | ✅ |
-  | W5.2 (resto) | Só o item 3 abaixo: o canal de entrega pelo CI. **P-9 decidido pelo responsável em 23/11/2026**; o código vira as fatias P9.2, P9.3b e P9.5 (seção "Deploy pelo CI (P-9)"); não bloqueia a W5.3 (decisão a), bloqueia a G2 e a produção | ⬜ nas fatias P9 |
-  | W5.3 | Ensaio em homologação com chave descartável e o relatório `p1-relatorio-ensaio.md` (goal da onda). As dependências de código (itens 1, 2 e 4 da W5.2) estão entregues (W5.2a e W5.2b); falta a pilha de homologação isolada (D-G0-12), com o volume de manifestos (G1.a) e o web com `GMN_LINK_AUDIT_HOMOLOGATION=1` (PC-5 do roteiro; nunca em produção): a pilha `gmn-hml` sai da fatia P9.4 (sobreposição `stack-hml.yml`) e das ações H-01 a H-10 do responsável, implantada pelo workflow. **Não** depende do canal do CI: a entrega é manual, como desvio declarado (decisão a abaixo) | ⬜ |
+  | W5.2 (resto) | Só o item 3 abaixo: o canal de entrega pelo CI. **P-9 decidido pelo responsável em 23/11/2026**; o código vira as fatias P9.2, P9.3b e P9.5 (seção "Deploy pelo CI (P-9)"); não bloqueia a W5.3 (decisão a), bloqueia a G2 e a produção | ✅ nas fatias P9 (P9.5, PR #74) |
+  | W5.3 | Ensaio em homologação com chave descartável e o relatório `p1-relatorio-ensaio.md` (goal da onda). As dependências de código (itens 1, 2 e 4 da W5.2) estão entregues (W5.2a e W5.2b); falta a pilha de homologação isolada (D-G0-12), com o volume de manifestos (G1.a) e o web com `GMN_LINK_AUDIT_HOMOLOGATION=1` (PC-5 do roteiro; nunca em produção): a pilha `gmn-hml` sai da fatia P9.4 (sobreposição `stack-hml.yml`) e das ações H-01 a H-10 do responsável, implantada pelo workflow. Com a P9.5 na `main` (PR #74), a entrega é pelo canal do CI (runbook do deploy §8.2, passos 1 a 5) e o desvio D-01 da decisão a não se aplica (spec `ci-deploy-and-seal-delivery.md` §10.2, item 3). Execução na pilha (pasta da auditoria antes do `ENROLL`, coleta simulada com a imagem do Worker): `deploy/hostinger/RUNBOOK-DEPLOY-PELO-CI.md` §8.5 | ⬜ |
 
   **Decisões do manager sob a delegação D15 (22/11/2026, revisão do PR #58):**
   - **a.** O ensaio W5.3 pode rodar em homologação com entrega **manual** do manifesto, registrada no relatório como desvio
     declarado da D15.5 (desvio D-01 do `p1-relatorio-ensaio-modelo.md`). A entrega pelo canal do CI é ensaiada de novo na G2, antes
-    de produção, e isso é **critério de entrada da produção**. Nunca há entrega manual em produção.
+    de produção, e isso é **critério de entrada da produção**. Nunca há entrega manual em produção. *(09/12/2026: com a P9.5 na
+    `main` antes do ensaio, a decisão a não se aplica; a W5.3 entrega pelo canal e o D-01 fica "não aplicável" no relatório.)*
   - **b.** A conferência do livro de manifestos contra o servidor é feita antes de cada sessão de assinatura e, no mínimo,
     trimestralmente (`p1-livro-de-manifestos.md` §5).
   - **c.** O canal de entrega pelo CI (quem, onde, credencial) aguarda a **decisão do responsável sobre o deploy pelo CI (P-9)**.
@@ -692,7 +693,7 @@ Motivos:
   - o roteiro da spec §10.4 (16 ensaios: EN-01, EN-02a a EN-02e, EN-03 a EN-12): rollback coordenado, restaurações, rollback de imagem, queda do provedor,
     falha de publicação depois do fecho, sequência falsa, reconciliação, `ANCHOR_PENDING`, `ENOSPC`, ações
     administrativas e pastas no host;
-  - o ensaio da **entrega de manifestos pelo canal do CI** (D15.5), que o ensaio da W5 fez de forma manual como desvio declarado;
+  - o ensaio da **entrega de manifestos pelo canal do CI** (D15.5): a W5.3 já entrega pelo canal (runbook do deploy §8.2, passos 1 a 5), e a G2 faz os passos 6 a 9 (idempotência, recusa de bytes diferentes e de manifesto não assinado, P9-O06). O ensaio do canal
     é critério de entrada da produção (decisão a do manager na W5, sob a delegação D15; `p1-canal-de-entrega-manifestos.md` §6).
     Depende da decisão do responsável sobre o P-9 (**tomada em 23/11/2026**) e do código do canal (fatias P9.3b e P9.5);
   - relatório `docs/phase6-auditoria-link/producao-relatorio-ensaio-g2.md`, com uma linha por ensaio no formato
@@ -766,7 +767,7 @@ Motivos:
   o §3.4).
 - **P9.5 por último:** mexe no mesmo `deploy.yml` da P9.4 e usa o receptor da P9.3b.
 - **W5.3 não espera a P9.5:** a decisão a do manager (W5) vale; espera só a pilha de homologação, que agora sai da P9.4 e das
-  ações do responsável.
+  ações do responsável. *(A P9.5 entrou antes do ensaio: a W5.3 usa o canal.)*
 
 ### Onda P9.2 — Verificação dos manifestos antes do merge e lista de confiança versionada
 
