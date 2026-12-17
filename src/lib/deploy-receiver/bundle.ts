@@ -78,6 +78,12 @@ export interface BundleListing {
 
 export const imageTag = (env: DeployEnvironment, sha40: string): string => `${env}-${sha40}`;
 
+/** As DUAS referências que o `docker load` do passo 9 cria ou move (o pacote traz as duas): a única fonte delas, para o passo 9 e a recusa do 8a. */
+export const bundleRefs = (env: DeployEnvironment, sha40: string): { readonly tag: string; readonly webRef: string; readonly workerRef: string } => {
+  const tag = imageTag(env, sha40);
+  return { tag, webRef: `gmn-web:${tag}`, workerRef: `gmn-worker:${tag}` };
+};
+
 const tagsError = (note: string): ReceiverError => new ReceiverError('E_BUNDLE_TAGS', null, note);
 const loadError = (note: string): ReceiverError => new ReceiverError('E_DOCKER_LOAD', null, note);
 
@@ -164,9 +170,7 @@ async function verifyLoaded(entry: BundleEntry, bundle: string, deps: ReceiverDe
 
 /** Passo 9 inteiro: confere o pacote, carrega e confere as imagens carregadas. */
 export async function loadBundle(bundle: string, listing: BundleListing, env: DeployEnvironment, sha40: string, deps: ReceiverDeps): Promise<BundleImages> {
-  const tag = imageTag(env, sha40);
-  const webRef = `gmn-web:${tag}`;
-  const workerRef = `gmn-worker:${tag}`;
+  const { tag, webRef, workerRef } = bundleRefs(env, sha40);
   const entries = await bundleEntries(bundle, [webRef, workerRef], listing, deps);
   const load = await runProgram({ program: 'docker', args: ['load', '-i', bundle], env: { PATH: deps.childPath }, timeoutMs: LOAD_TIMEOUT_MS, maxOutputBytes: LOAD_MAX_OUTPUT, logStdout: true, label: 'docker load' }, deps);
   if (load.exitCode !== 0 || load.timedOut || load.overflow) throw loadError('docker load failed');

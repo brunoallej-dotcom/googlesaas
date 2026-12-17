@@ -1013,14 +1013,14 @@ test('revisão do PR #82 (rodada 5, item 2): saída do Docker malformada ou amb�
   emptyTask.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
   emptyTask.scenario.preDeployTasks = new Map([['gmn_gmn-web', { state: 'Running 5 seconds ago', image: '' }]]);
   refusedBeforeStep9(await deploy(emptyTask), 'ERRO E_INTERNAL', 'Image vazia numa tarefa em execução');
-  const view = (w: World, image: string): string => {
+  const view = (image: string): string => {
     const { running: _running, ...service } = baseService('gmn_gmn-web', image, 1);
     return `${JSON.stringify([service])}\n`;
   };
   const ambiguous: ReadonlyArray<readonly [string, (w: World) => { exitCode: number; stdout: string; stderr: string }]> = [
-    ['no such service de outro serviço, spec no stdout', (w) => ({ exitCode: 1, stdout: view(w, `gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_outro-servico\n' })],
+    ['no such service de outro serviço, spec no stdout', (w) => ({ exitCode: 1, stdout: view(`gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_outro-servico\n' })],
     ['no such service de outro serviço, stdout []', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_outro-servico\n' })],
-    ['no such service do web, mas spec no stdout', (w) => ({ exitCode: 1, stdout: view(w, `gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_gmn-web\n' })],
+    ['no such service do web, mas spec no stdout', (w) => ({ exitCode: 1, stdout: view(`gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_gmn-web\n' })],
     ['stderr com linha a mais', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_gmn-web\naviso qualquer\n' })],
     ['saída 0 sem stdout', () => ({ exitCode: 0, stdout: '', stderr: '' })],
   ];

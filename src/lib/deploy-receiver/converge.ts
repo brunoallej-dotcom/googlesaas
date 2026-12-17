@@ -55,41 +55,57 @@ export const snapshotOf = (service: ServiceInfo | null): ServiceSnapshot => ({
   startedAt: service?.UpdateStatus?.StartedAt ?? null,
 });
 
-/** A referência de imagem do serviço é a tag nova (com ou sem o digest que o Docker pode acrescentar). */
-export const isImageRef = (image: string, ref: string): boolean => image === ref || image.startsWith(`${ref}@sha256:`);
+const DOCKER_HUB_DOMAINS: readonly string[] = ['docker.io/', 'index.docker.io/'];
+const OFFICIAL_NAMESPACE = 'library/';
 
-/** Um serviço como estava ANTES de qualquer carga (ou `null`) e a tag nova que o deploy vai usar nele. */
-export interface RedeployTarget {
-  readonly service: ServiceInfo | null;
-  readonly ref: string;
+/**
+ * A forma canônica de uma referência de imagem local (revisão do PR #82, rodada 5): sem o digest (`@sha256:…`, que o Docker pode acrescentar),
+ * sem o domínio do Docker Hub (`docker.io/` ou `index.docker.io/`) e, então, sem `library/`. Para o Docker, `gmn-web:<tag>`,
+ * `library/gmn-web:<tag>` e `docker.io/library/gmn-web:<tag>@sha256:…` são a MESMA tag local; um outro registro continua outra referência.
+ */
+export function normalizeImageRef(image: string): string {
+  const at = image.indexOf('@');
+  let ref = at === -1 ? image : image.slice(0, at);
+  const hub = DOCKER_HUB_DOMAINS.find((domain) => ref.startsWith(domain));
+  if (hub !== undefined) ref = ref.slice(hub.length);
+  return ref.startsWith(OFFICIAL_NAMESPACE) ? ref.slice(OFFICIAL_NAMESPACE.length) : ref;
 }
+
+/** A referência `image` é a tag `ref`, comparadas na forma canônica (`normalizeImageRef`). */
+export const isImageRef = (image: string, ref: string): boolean => normalizeImageRef(image) === normalizeImageRef(ref);
+const isAnyImageRef = (image: string, refs: readonly string[]): boolean => refs.some((ref) => isImageRef(image, ref));
 
 /** Estados TERMINAIS de uma tarefa do Swarm; qualquer outro (inclusive um desconhecido) conta como tarefa viva ou em transição. */
 const TERMINAL_TASK_STATES: ReadonlySet<string> = new Set(['complete', 'shutdown', 'failed', 'rejected', 'orphaned', 'remove']);
 const taskState = (task: RunningTask): string => (task.CurrentState.trim().split(/\s+/)[0] ?? '').toLowerCase();
 const isLiveTask = (task: RunningTask): boolean => !TERMINAL_TASK_STATES.has(taskState(task));
 
+/** Réplica de pé AGORA: `CurrentState` Running e `DesiredState` Running (Starting, Failed com desired Running etc. não contam; rodada 5). */
+export const isRunningReplica = (task: RunningTask): boolean => RUNNING_STATE.test(task.CurrentState) && task.DesiredState.trim().toLowerCase() === 'running';
+
 /** Tarefa que de fato roda a tag nova: `CurrentState` Running E a ref da tarefa é a tag nova (revisão do PR #82, item 2). */
 const runsRef = (task: RunningTask, ref: string): boolean => RUNNING_STATE.test(task.CurrentState) && isImageRef(task.Image, ref);
 
 /**
- * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82 (rodada 4): o build das imagens não é reprodutível, então o mesmo commit
- * traz OUTRA imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o Swarm não
- * atualizaria nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem
- * PD-01..PD-08. Regra incondicional, sem comparar ids de imagem, logo depois do passo 8 e antes de qualquer efeito do passo 9: para o web e o
- * Worker que existem, `E_SAME_COMMIT_REDEPLOY` se
- *  (a) a imagem da SPEC do serviço é a tag nova (com ou sem `@sha256:`), ou
+ * Achado de 27/11/2026 (redeploy do mesmo commit), revisão do PR #82 (rodadas 4 e 5): o build das imagens não é reprodutível, então o mesmo
+ * commit traz OUTRA imagem sob a MESMA tag `<ambiente>-<sha40>`; o `stack deploy --resolve-image never` veria a especificação idêntica e o
+ * Swarm não atualizaria nada, e um `docker load` já feito deixaria a tag local apontando para uma imagem que um reinício de tarefa subiria sem
+ * PD-01..PD-08. O `docker load` move as DUAS tags do pacote (`refs`: web e Worker) de uma vez, qualquer que seja o serviço que as usa.
+ * Regra incondicional, sem comparar ids de imagem, logo depois do passo 8 e antes de qualquer efeito do passo 9: para CADA serviço que existe
+ * (web e Worker), `E_SAME_COMMIT_REDEPLOY` se
+ *  (a) a imagem da SPEC do serviço é QUALQUER uma das `refs`, ou
  *  (b) alguma tarefa com estado atual NÃO terminal (consulta sem filtro de desired-state: new, pending, assigned, accepted, preparing, ready,
- *      starting, running, ou um estado desconhecido) roda a tag nova.
- * Tag já em uso ou em transição = commit novo obrigatório. Falha de consulta ⇒ `E_INTERNAL`.
+ *      starting, running, ou um estado desconhecido) roda QUALQUER uma das `refs`,
+ * comparando na forma canônica (`normalizeImageRef`: sem `docker.io/`, `library/` e `@sha256:…`). Tag já em uso ou em transição = commit novo
+ * obrigatório. Falha de consulta ou saída malformada (inclusive `Image` vazia) ⇒ `E_INTERNAL`.
  */
-export async function refuseSameCommitRedeploy(targets: readonly RedeployTarget[], deps: ReceiverDeps): Promise<void> {
-  for (const { service, ref } of targets) {
+export async function refuseSameCommitRedeploy(services: ReadonlyArray<ServiceInfo | null>, refs: readonly string[], deps: ReceiverDeps): Promise<void> {
+  for (const service of services) {
     if (service === null) continue;
     const refuse = (why: string): ReceiverError => new ReceiverError('E_SAME_COMMIT_REDEPLOY', null, `${service.Spec.Name} ${why}`);
-    if (isImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, ref)) throw refuse("spec already uses this commit's tag");
+    if (isAnyImageRef(service.Spec.TaskTemplate.ContainerSpec.Image, refs)) throw refuse("spec already uses one of this commit's tags");
     const tasks = await allTasks(service.Spec.Name, 'E_INTERNAL', deps);
-    if (tasks.some((task) => isLiveTask(task) && isImageRef(task.Image, ref))) throw refuse("has a non-terminal task on this commit's tag");
+    if (tasks.some((task) => isLiveTask(task) && isAnyImageRef(task.Image, refs))) throw refuse("has a non-terminal task on one of this commit's tags");
   }
 }
 
