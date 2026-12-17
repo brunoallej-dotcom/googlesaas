@@ -337,8 +337,8 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
   Backlog do receptor (próxima versão, exige reinstalar pelo H-04): PD-02 com espera e prazo, e redeploy do mesmo commit recusado de saída
   com código próprio (ou forçando a atualização). A produção não foi tocada em nenhum deles.
   **Backlog feito no código (09/12/2026, PR #82):** espera do redis 1/1 antes da PD-02, num orçamento único de 12 min com a convergência
-  do web; `E_SAME_COMMIT_REDEPLOY` (saída 67) quando a especificação do web ou do Worker já usa a tag do commit ou uma tarefa não
-  terminal roda essa tag, incondicional, depois do passo 8 (hash, listagem, espaço ≥ max(10 GiB, 2 × total descompactado)) e antes
+  do web; `E_SAME_COMMIT_REDEPLOY` (saída 67) quando a especificação do web ou do Worker já usa uma das duas tags do commit ou uma
+  tarefa não terminal roda uma delas (forma canônica; rodada 5), incondicional, depois do passo 8 (hash, listagem, espaço ≥ max(10 GiB, 2 × total descompactado)) e antes
   de qualquer efeito do passo 9; teto de 4 réplicas do Worker; job de deploy com 218 min (orçamento estimado); artefato com hash novo
   em `receivers.sha256`. Qualquer redeploy do mesmo commit (inclusive só de configuração do host) exige commit novo. Só vale no host
   depois de reinstalar o receptor pelo H-04 (ação do responsável). Pendente: medir o `docker load` com cache frio no próximo deploy

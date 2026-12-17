@@ -667,17 +667,22 @@ inspect` e `docker info`; nada é carregado nem implantado antes do passo 9):
    listagem), senão `E_DISK_LOW` (detalhes em "Implementação (P9.3a)", passos 7 e 8).
 9. **Pacote:** `gzip -t`; `manifest.json` do tar lido sem extrair. Exatamente duas imagens, com `RepoTags` = `["gmn-web:<amb>-<sha40>"]`
    e `["gmn-worker:<amb>-<sha40>"]`, senão `E_BUNDLE_TAGS`. Depois, `docker load -i` (`E_DOCKER_LOAD`) e conferência de que os ids
-   carregados são os do manifesto. **Redeploy do mesmo commit** (achado de 27/11/2026; revisão do PR #82): o build não é
+   carregados são os do manifesto. **Redeploy do mesmo commit** (achado de 27/11/2026; revisão do PR #82, rodadas 4 e 5): o build não é
    reprodutível, então o mesmo commit traz outra imagem sob a mesma tag `<amb>-<sha40>`, e o `stack deploy --resolve-image never` não
    mudaria nada. A recusa é **incondicional e sem comparar ids de imagem**: logo depois do passo 8 (hash do pacote, listagem e espaço
    livre já conferidos) e **antes de qualquer efeito do passo 9** (nem `gzip -t`, nem leitura de membro, nem `docker load`; nenhuma
-   tag local muda), para o serviço `<stack>_gmn-web` e o `<stack>_gmn-worker` que existirem, sai `E_SAME_COMMIT_REDEPLOY` se
-   (a) a imagem da **especificação** do serviço (`.Spec.TaskTemplate.ContainerSpec.Image`) é a tag nova (`gmn-web:<amb>-<sha40>` ou
-   `gmn-worker:<amb>-<sha40>`, com ou sem `@sha256:`), ou (b) alguma tarefa com estado atual **não terminal** roda a tag nova. A
-   consulta das tarefas é `docker service ps` **sem** filtro de desired-state, então entra também a tarefa que o Swarm mandou parar
-   mas ainda está de pé. Não terminais: `new`, `pending`, `assigned`, `accepted`, `preparing`, `ready`, `starting`, `running` (e
-   qualquer estado desconhecido); terminais: `complete`, `shutdown`, `failed`, `rejected`, `orphaned`, `remove`. Tag já em uso ou em
-   transição = commit novo obrigatório. Nada é carregado nem implantado (nada de `stack config`, `stack deploy` ou lista pendente).
+   tag local muda). O `docker load` move as **duas** tags do pacote de uma vez (`gmn-web:<amb>-<sha40>` e
+   `gmn-worker:<amb>-<sha40>`), qualquer que seja o serviço que as usa; então, para **cada** serviço que existir (`<stack>_gmn-web` e
+   `<stack>_gmn-worker`), sai `E_SAME_COMMIT_REDEPLOY` se (a) a imagem da **especificação** do serviço
+   (`.Spec.TaskTemplate.ContainerSpec.Image`) é **qualquer uma** das duas tags, ou (b) alguma tarefa dele com estado atual **não
+   terminal** roda **qualquer uma** das duas. A comparação é na forma canônica da referência: sem `@sha256:…`, sem `docker.io/` (ou
+   `index.docker.io/`) e, então, sem `library/` (`docker.io/library/gmn-web:<tag>` é a mesma tag local que `gmn-web:<tag>`; outro
+   registro é outra referência). A consulta das tarefas é `docker service ps` **sem** filtro de desired-state, então entra também a
+   tarefa que o Swarm mandou parar mas ainda está de pé. Não terminais: `new`, `pending`, `assigned`, `accepted`, `preparing`, `ready`,
+   `starting`, `running` (e qualquer estado desconhecido); terminais: `complete`, `shutdown`, `failed`, `rejected`, `orphaned`,
+   `remove`. Tag já em uso ou em transição = commit novo obrigatório. Nada é carregado nem implantado (nada de `stack config`,
+   `stack deploy` ou lista pendente). Saída do Docker malformada ou ambígua (`Image` vazia na especificação ou numa tarefa, ausência
+   que não é a resposta exata do passo 7) ⇒ `E_INTERNAL`, também antes do passo 9.
    Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança.
 10. `docker stack config` com o ambiente do arquivo do host, mais `GMN_IMAGE_TAG=<amb>-<sha40>` e a lista (`E_STACK_CONFIG`; a
     saída vai só ao log local).
@@ -773,7 +778,10 @@ chamador, prazo com `SIGKILL` e teto de saída). A lista de confiança usa o mó
   `E_HML_PRODUCTION_PROJECT` vem antes e vale tanto para a impressão do arquivo do host quanto para a declarada pelo CI.
 - **Passo 6:** o script é executado direto (`execFile`, sem shell), com as seis pastas na ordem dele e só o `PATH`. Script ausente ⇒
   `E_HOST_FOLDERS`.
-- **Passos 7 e 8:** o Worker ausente ("no such service" no `docker service inspect`) pula a conferência.
+- **Passos 7 e 8:** o Worker ausente pula a conferência. "Ausente" é só a resposta **exata** do Docker ao nome consultado (revisão do
+  PR #82, rodada 5): saída ≠ 0, stdout vazio ou `[]` e o stderr é só a linha `Error: no such service: <nome consultado>`. Um "no such
+  service" de outro nome, uma linha a mais ou uma especificação no stdout é saída ambígua ⇒ `E_INTERNAL`. Em toda consulta, a `Image`
+  da especificação e das tarefas tem de ser não vazia e sem espaço; senão, o código da etapa (`E_INTERNAL` até o passo 9).
   - **Listagem do pacote** (revisão do PR #70, item 8), antes do espaço livre e de qualquer carga: `tar -tvzf <pacote>` em fluxo, com
     teto de saída. Valem só arquivos regulares e pastas com os nomes que o `docker save` grava nos dois armazenamentos (`manifest.json`,
     `index.json`, `oci-layout`, `repositories`, `blobs/sha256/<64 hex>`, `<64 hex>.json`, `<64 hex>/{VERSION,json,layer.tar}` e as pastas
@@ -807,15 +815,20 @@ chamador, prazo com `SIGKILL` e teto de saída). A lista de confiança usa o mó
     `completed`. `updating` (mesmo com as tarefas já na imagem nova), `paused` ou um `UpdateStatus` anterior (`updating`, `completed`,
     `rollback_completed`) nunca valem: espera até o prazo.
   - Uma atualização nova em `rollback_*` ⇒ `E_ROLLED_BACK`.
-  - Especificação igual (o mesmo commit de novo) ou serviço criado agora: não há atualização a esperar, e valem as tarefas.
+  - Serviço criado agora (não existia na foto): não há atualização a esperar, e valem as tarefas. Especificação igual deixou de ser um
+    caminho esperado: o mesmo commit é recusado antes do passo 9 (`E_SAME_COMMIT_REDEPLOY`) e outro commit troca a tag. Se ainda assim o
+    deploy não mudar a especificação, valem as tarefas pela identidade efetiva (abaixo), e tarefa na imagem antiga nunca converge.
   - "As tarefas rodam a imagem nova" é a identidade **efetiva**: toda tarefa `desired-state=running` está em `Running` com a tag nova, e
     o id da imagem do contêiner dela (`docker inspect --type task` ⇒ id do contêiner ⇒ `docker inspect --type container` ⇒ `.Image`) é o
     id carregado no passo 9, não só a tag.
   - Consulta a cada 5 s, a primeira 5 s depois do deploy. Falha passageira de consulta só vai ao log.
 - **Passo 13:** `docker service ls --filter label=com.docker.stack.namespace=<stack>` para as réplicas (`N/N`) e `docker service inspect`
   para o resto. PD-04 olha `Spec.EndpointSpec.Ports` e `Endpoint.Ports` de **todos** os serviços da stack. PD-05 exige exatamente
-  `bind:/app/.data/audits` e `tmpfs:/tmp`. PD-06 aceita a tag com ou sem `@sha256:…` na especificação e confere a identidade efetiva: toda tarefa em execução do web (pelo menos
-  uma) e, com o Worker ligado, do Worker roda um contêiner do id carregado no passo 9. PD-07 exige uma única entrada, igual à lista.
+  `bind:/app/.data/audits` e `tmpfs:/tmp`. PD-06 aceita a tag na forma canônica (com ou sem `@sha256:…`) na especificação e confere a identidade efetiva (revisão do PR #82,
+  rodadas 4 e 5): `docker service ps --filter desired-state=running` do web devolve **exatamente 1** tarefa e, com o Worker ligado, a
+  do Worker **exatamente** `GMN_WORKER_REPLICAS`; **toda** tarefa devolvida está com `CurrentState` Running (e `DesiredState`
+  Running), conferido **antes** de inspecionar ids: uma réplica `Starting`, ou `Failed` ainda com desired Running, reprova; o histórico
+  (`Shutdown`/`Failed` com desired `Shutdown`) fica fora pelo filtro e não conta. Cada uma roda um contêiner do id carregado no passo 9. PD-07 exige uma única entrada, igual à lista.
   PD-08 exige, em homologação, exatamente `GMN_LINK_AUDIT_HOMOLOGATION=1`. Consulta que falha reprova a verificação que dependia dela.
 - **Lista pendente** (revisão do PR #70, item 5): depois do `docker stack config` e logo antes do `docker stack deploy`, a lista nova é
   gravada de forma atômica em `<estado>/trust-keys.pending` (temporário + `fsync` + `rename` + `fsync` da pasta, `0644`). A partir daí o
@@ -1031,7 +1044,7 @@ fecho ou o **nome** de uma variável. Nunca conteúdo de arquivo, caminho real, 
 | 64 | `E_POSTDEPLOY_CHECK <PD-xx>` | deploy | verificação pós-deploy falhou |
 | 65 | `E_DATA_PREFIX` | deploy | pasta de homologação fora do prefixo |
 | 66 | `E_TRUST_LIST_TRANSITION` | deploy | lista nova não é transição válida a partir da instalada |
-| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | redeploy do mesmo commit: a especificação do web ou do Worker já usa a tag `<amb>-<sha40>`, ou uma tarefa não terminal dele roda essa tag (consulta sem filtro de desired-state). Incondicional, sem comparar ids, depois do passo 8 e antes de qualquer efeito do passo 9; nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
+| 67 | `E_SAME_COMMIT_REDEPLOY` | deploy | redeploy do mesmo commit: a especificação do web ou do Worker já usa qualquer uma das duas tags do pacote (`gmn-web:<amb>-<sha40>`, `gmn-worker:<amb>-<sha40>`), ou uma tarefa não terminal dele roda uma delas (consulta sem filtro de desired-state; referências na forma canônica, sem `docker.io/`, `library/` e `@sha256:…`). Incondicional, sem comparar ids, depois do passo 8 e antes de qualquer efeito do passo 9; nada carregado nem implantado. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. |
 
 O `ssh` sai com 255 quando não conecta. O job registra `SSH_CONNECT_FAILED`, e o host fica mascarado por ser segredo.
 
@@ -1334,7 +1347,7 @@ relatório indicado.
   falha é fechada e transitória.
 - **CI do commit ainda rodando ou vermelho:** `CI_PENDING` / `CI_NOT_GREEN`; nada é construído.
 - **Deploy do mesmo commit duas vezes:** `E_SAME_COMMIT_REDEPLOY` depois do passo 8 e antes de qualquer efeito do passo 9 (revisão do
-  PR #82): a especificação já usa a tag do commit, ou uma tarefa não terminal roda essa tag. O build não é reprodutível e o Swarm não
+  PR #82): a especificação do web ou do Worker já usa uma das duas tags do commit, ou uma tarefa não terminal roda uma delas. O build não é reprodutível e o Swarm não
   atualizaria a especificação idêntica. Nada é carregado nem implantado; o redeploy precisa de um commit novo na `main`.
 - **Deploy com o Worker ligado em produção:** a atualização do Worker segue o `stop-first` com até 30 min de encerramento gracioso
   (`stack.yml:212`, `:239-242`). O runbook manda fazer o deploy com a fila vazia. O receptor só confere o desvio de réplicas.
