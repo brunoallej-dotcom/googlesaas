@@ -144,6 +144,15 @@ export interface DockerScenario {
   preDeployTasks?: Map<string, { state?: string; desired?: string; image?: string }>;
   /** Tarefas em execução A MAIS que as réplicas, depois do `stack deploy` (serviço → quantas). */
   extraRunningTasks?: Map<string, number>;
+  /**
+   * Histórico de tarefas do serviço (serviço → tarefas), devolvido ANTES e DEPOIS do deploy junto das réplicas; como no Docker, o
+   * `--filter desired-state=running` só devolve as de DesiredState Running.
+   */
+  taskHistory?: Map<string, Array<{ state: string; desired: string; image: string }>>;
+  /** Estado das réplicas DEPOIS do `stack deploy` (serviço → `CurrentState`/`DesiredState`), ex.: uma réplica `Starting` ou `Failed`. */
+  postDeployTaskState?: Map<string, { state?: string; desired?: string }>;
+  /** Resposta crua do `docker service inspect <nome>` ANTES do deploy (nome → saída), para saídas ambíguas ou malformadas. */
+  preDeployInspect?: Map<string, { exitCode: number; stdout: string; stderr: string }>;
 }
 
 /** O que um `docker stack config|deploy` recebeu: os `-c` e os bytes de cada um NO MOMENTO da chamada. */
@@ -274,7 +283,7 @@ export class FakeRunner implements ProcessRunner {
     if (a === 'inspect' && b === '--type') return this.objectInspect(request.args[2] as string, request.args[request.args.length - 1] as string);
     if (a === 'service' && b === 'inspect') return this.inspect(request.args.slice(2));
     if (a === 'service' && b === 'ls') return this.list();
-    if (a === 'service' && b === 'ps') return this.tasks(request.args[request.args.length - 1] as string);
+    if (a === 'service' && b === 'ps') return this.tasks(request.args[request.args.length - 1] as string, request.args);
     if (a === 'image' && b === 'inspect') return this.imageInspect(request.args[request.args.length - 1] as string);
     if (a === 'load') return this.scenario.loadOk ? result(0, `Loaded image: ${DOCKER_NOISE}\n`) : result(1, '', `Error: ${DOCKER_NOISE}`);
     if (a === 'stack' && b === 'config') return this.scenario.stackConfigOk ? result(0, `services: ${DOCKER_NOISE} ${request.env.GMN_OPERATOR_EMAILS ?? ''}\n`) : result(1, '', `invalid interpolation ${DOCKER_NOISE}`);
@@ -283,6 +292,8 @@ export class FakeRunner implements ProcessRunner {
   }
 
   private inspect(names: readonly string[]): RunResult {
+    const raw = !this.deployed && names.length === 1 ? this.scenario.preDeployInspect?.get(names[0] as string) : undefined;
+    if (raw !== undefined) return result(raw.exitCode, raw.stdout, raw.stderr);
     const services = names.map((name) => [...this.scenario.services.values()].find((service) => service.Spec.Name === name || service.ID === name));
     if (services.some((service) => service === undefined)) return result(1, '[]\n', `Error: no such service: ${names[0]}`);
     const view = (services as FakeService[]).map((service) => {
@@ -309,23 +320,30 @@ export class FakeRunner implements ProcessRunner {
     return { State: state === 'updating-new-image' ? 'updating' : state, StartedAt: '2026-11-23T00:00:01Z' };
   }
 
-  private tasks(name: string): RunResult {
+  private tasks(name: string, args: readonly string[]): RunResult {
     const service = this.scenario.services.get(name);
     if (!service) return result(1, '', 'no such service');
-    if ((service.Spec.Mode.Replicated?.Replicas ?? 0) === 0 && (this.deployed || !this.scenario.preDeployTasks?.has(name))) return result(0, '');
-    const isWeb = name === `${this.stackName}_gmn-web`;
-    const fresh = !isWeb || ['completed', 'none', 'stale-new-image', 'updating-new-image'].includes(this.lastState);
-    const image = fresh ? service.Spec.TaskTemplate.ContainerSpec.Image : this.oldWebImage;
+    // como o Docker: com `--filter desired-state=running`, só as tarefas de DesiredState Running
+    const onlyDesiredRunning = args.includes('desired-state=running');
+    const keep = (desired: string): boolean => !onlyDesiredRunning || desired.toLowerCase() === 'running';
+    const history = (this.scenario.taskHistory?.get(name) ?? []).map((task, index) => ({ ID: `h${sha256(name).slice(0, 20)}${String(index).padStart(4, '0')}`, Image: task.image, CurrentState: task.state, DesiredState: task.desired }));
+    const lines: string[] = history.filter((task) => keep(task.DesiredState)).map((task) => JSON.stringify(task));
+    for (const task of history) this.taskImages.set(task.ID, OLD_IMAGE_ID);
     const override = this.deployed ? undefined : this.scenario.preDeployTasks?.get(name);
     const replicas = service.Spec.Mode.Replicated?.Replicas ?? 0;
     const count = override !== undefined ? 1 : replicas + (this.deployed ? (this.scenario.extraRunningTasks?.get(name) ?? 0) : 0);
-    const lines: string[] = [];
+    const isWeb = name === `${this.stackName}_gmn-web`;
+    const fresh = !isWeb || ['completed', 'none', 'stale-new-image', 'updating-new-image'].includes(this.lastState);
+    const image = fresh ? service.Spec.TaskTemplate.ContainerSpec.Image : this.oldWebImage;
+    const after = this.deployed ? this.scenario.postDeployTaskState?.get(name) : undefined;
     for (let index = 0; index < count; index += 1) {
       const id = `t${sha256(name).slice(0, 20)}${String(index).padStart(4, '0')}`;
+      const desired = override?.desired ?? after?.desired ?? 'Running';
+      if (!keep(desired)) continue;
       this.taskImages.set(id, fresh ? (this.scenario.runningImageIds?.get(name) ?? this.scenario.loadedImages.get(image)?.Id ?? OLD_IMAGE_ID) : OLD_IMAGE_ID);
-      lines.push(JSON.stringify({ ID: id, Image: override?.image ?? image, CurrentState: override?.state ?? 'Running 3 seconds ago', DesiredState: override?.desired ?? 'Running' }));
+      lines.push(JSON.stringify({ ID: id, Image: override?.image ?? image, CurrentState: override?.state ?? after?.state ?? 'Running 3 seconds ago', DesiredState: desired }));
     }
-    return result(0, `${lines.join('\n')}\n`);
+    return result(0, lines.length === 0 ? '' : `${lines.join('\n')}\n`);
   }
 
   /** `docker inspect --type task|container --format … <id>`: tarefa ⇒ contêiner ⇒ id da imagem do contêiner. */

@@ -387,6 +387,11 @@ test('revisão do PR #82 (rodada 4): com web e Worker PRESENTES, a recusa do mes
   assert.deepEqual(refusalPs.map(([call]) => call.args[call.args.length - 1]), ['gmn_gmn-web', 'gmn_gmn-worker'], 'service ps sem filtro, web e Worker');
   for (const [, index] of refusalPs) assert.ok(index > step8 && index < step9, 'entre o passo 8 e o passo 9');
   assert.ok(step8 > 0 && step9 > step8);
+  // revisão do PR #82 (rodada 5): a guarda inteira, na ordem, entre o passo 8 e o passo 9: os dois service inspect e os dois service ps
+  const guard = ok.runner.calls.slice(step8 + 1, step9).map((call) => `${call.args.slice(0, 2).join(' ')} ${call.args[call.args.length - 1]}`);
+  assert.deepEqual(guard, ['service inspect gmn_gmn-web', 'service inspect gmn_gmn-worker', 'service ps gmn_gmn-web', 'service ps gmn_gmn-worker']);
+  const workerInspects = calls.map((call, index) => [call, index] as const).filter(([call]) => call === 'docker service inspect');
+  assert.ok(workerInspects.some(([, index]) => index < step8), 'a do passo 7 (Worker) vem antes do passo 8');
   assert.ok(calls.indexOf(`tar -xzOf ${bundlePath(present)}`) > step9 && calls.indexOf('docker load -i') > step9);
   const refused = world();
   withWorkerReplicas(refused, 1);
@@ -923,6 +928,135 @@ test('revisão do PR #82 (rodada 4): PD-06 inspeciona exatamente as tarefas espe
   assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
   const workerTaskInspects = ok.runner.dockerCalls().filter((args) => args[0] === 'inspect' && args[1] === '--type' && args[2] === 'task' && args[args.length - 1]?.startsWith(`t${sha256('gmn_gmn-worker').slice(0, 20)}`));
   assert.equal(workerTaskInspects.length, 2, 'uma consulta de tarefa por réplica do Worker');
+});
+
+const refusedBeforeStep9 = (r: Run, line: string, label: string): void => {
+  refusedWith(r, line);
+  assert.ok(!changesTags(r) && !stackDeployed(r), `${label}: nada carregado nem implantado`);
+  assert.ok(!r.runner.calls.some((call) => call.program === 'gzip' || (call.program === 'tar' && call.args[0] === '-xzOf')), `${label}: nada do passo 9`);
+};
+const DIGEST = `@sha256:${'9'.repeat(64)}`;
+
+test('revisão do PR #82 (rodada 5, item 1): o docker load muda as DUAS tags do pacote ⇒ a spec e as tarefas não terminais de CADA serviço são comparadas com AMBAS as refs, normalizadas (sem docker.io/, library/ e @sha256:…)', async () => {
+  const tagOf = (w: World): string => w.tag;
+  const specCases: ReadonlyArray<readonly [string, 'gmn_gmn-web' | 'gmn_gmn-worker', (w: World) => string]> = [
+    ['web com a ref do Worker', 'gmn_gmn-web', (w) => `gmn-worker:${tagOf(w)}`],
+    ['web com docker.io/library/', 'gmn_gmn-web', (w) => `docker.io/library/gmn-web:${tagOf(w)}`],
+    ['web com library/', 'gmn_gmn-web', (w) => `library/gmn-web:${tagOf(w)}`],
+    ['web com docker.io/library/ da ref do Worker e digest', 'gmn_gmn-web', (w) => `docker.io/library/gmn-worker:${tagOf(w)}${DIGEST}`],
+    ['Worker com a ref do web', 'gmn_gmn-worker', (w) => `gmn-web:${tagOf(w)}`],
+    ['Worker com index.docker.io/library/', 'gmn_gmn-worker', (w) => `index.docker.io/library/gmn-worker:${tagOf(w)}`],
+  ];
+  for (const [label, service, image] of specCases) {
+    const w = world();
+    withWorkerReplicas(w, 1);
+    w.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+    w.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:producao-${OTHER_SHA40}`, 1));
+    w.scenario.services.get(service)!.Spec.TaskTemplate.ContainerSpec.Image = image(w);
+    refusedBeforeStep9(await deploy(w), 'ERRO E_SAME_COMMIT_REDEPLOY', label);
+  }
+  const taskCases: ReadonlyArray<readonly [string, 'gmn_gmn-web' | 'gmn_gmn-worker', (w: World) => string]> = [
+    ['tarefa do web na ref do Worker', 'gmn_gmn-web', (w) => `gmn-worker:${tagOf(w)}`],
+    ['tarefa do web com docker.io/library/ e digest', 'gmn_gmn-web', (w) => `docker.io/library/gmn-web:${tagOf(w)}${DIGEST}`],
+    ['tarefa do Worker na ref do web', 'gmn_gmn-worker', (w) => `docker.io/library/gmn-web:${tagOf(w)}`],
+  ];
+  for (const [label, service, image] of taskCases) {
+    const w = world();
+    withWorkerReplicas(w, 1);
+    w.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+    w.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:producao-${OTHER_SHA40}`, 1));
+    w.scenario.preDeployTasks = new Map([[service, { state: 'Running 5 seconds ago', image: image(w) }]]);
+    refusedBeforeStep9(await deploy(w), 'ERRO E_SAME_COMMIT_REDEPLOY', label);
+  }
+  // outra imagem de verdade (outro registro): o docker load não a muda ⇒ segue
+  const otherRegistry = world();
+  otherRegistry.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `registro-ficticio.invalid/gmn-web:${otherRegistry.tag}`, 1));
+  otherRegistry.scenario.updateStates = ['stale', 'updating', 'completed'];
+  const proceeds = await deploy(otherRegistry);
+  assert.equal(proceeds.outcome.exitCode, 0, String(proceeds.outcome.stderr));
+});
+
+test('revisão do PR #82 (rodada 5, item 4): Worker ISOLADO (web ausente) com digest na spec ou numa tarefa viva ⇒ E_SAME_COMMIT_REDEPLOY antes do passo 9', async () => {
+  const spec = world();
+  withWorkerReplicas(spec, 1);
+  spec.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:${spec.tag}${DIGEST}`, 1));
+  refusedBeforeStep9(await deploy(spec), 'ERRO E_SAME_COMMIT_REDEPLOY', 'spec do Worker com digest');
+  const task = world();
+  withWorkerReplicas(task, 1);
+  task.scenario.services.set('gmn_gmn-worker', baseService('gmn_gmn-worker', `gmn-worker:producao-${OTHER_SHA40}`, 1));
+  task.scenario.preDeployTasks = new Map([['gmn_gmn-worker', { state: 'Starting 1 second ago', image: `gmn-worker:${task.tag}${DIGEST}` }]]);
+  refusedBeforeStep9(await deploy(task), 'ERRO E_SAME_COMMIT_REDEPLOY', 'tarefa do Worker com digest');
+});
+
+test('revisão do PR #82 (rodada 5, item 4): histórico e substituição ao mesmo tempo — histórico terminal na tag do commit + réplica viva em outra tag ⇒ segue; histórico terminal em outra tag + substituta subindo na tag do commit ⇒ E_SAME_COMMIT_REDEPLOY', async () => {
+  const history = world();
+  history.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+  history.scenario.taskHistory = new Map([['gmn_gmn-web', [
+    { state: 'Shutdown 2 minutes ago', desired: 'Shutdown', image: `gmn-web:${history.tag}` },
+    { state: 'Failed 3 minutes ago', desired: 'Shutdown', image: `gmn-web:${history.tag}${DIGEST}` },
+  ]]]);
+  history.scenario.updateStates = ['stale', 'updating', 'completed'];
+  const ok = await deploy(history);
+  assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
+  const replacement = world();
+  replacement.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+  replacement.scenario.taskHistory = new Map([['gmn_gmn-web', [{ state: 'Shutdown 1 minute ago', desired: 'Shutdown', image: `gmn-web:producao-${OTHER_SHA40}` }]]]);
+  replacement.scenario.preDeployTasks = new Map([['gmn_gmn-web', { state: 'Starting 1 second ago', image: `gmn-web:${replacement.tag}` }]]);
+  refusedBeforeStep9(await deploy(replacement), 'ERRO E_SAME_COMMIT_REDEPLOY', 'substituta na tag do commit');
+});
+
+test('revisão do PR #82 (rodada 5, item 2): saída do Docker malformada ou ambígua falha FECHADO com E_INTERNAL (saída 29) antes do passo 9: Image vazia na spec ou numa tarefa; "no such service" de OUTRO serviço com spec no stdout; stderr além da linha esperada; stdout que não é [] na ausência', async () => {
+  const emptySpec = world();
+  emptySpec.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', '', 1));
+  refusedBeforeStep9(await deploy(emptySpec), 'ERRO E_INTERNAL', 'Image vazia na spec');
+  const emptyTask = world();
+  emptyTask.scenario.services.set('gmn_gmn-web', baseService('gmn_gmn-web', `gmn-web:producao-${OTHER_SHA40}`, 1));
+  emptyTask.scenario.preDeployTasks = new Map([['gmn_gmn-web', { state: 'Running 5 seconds ago', image: '' }]]);
+  refusedBeforeStep9(await deploy(emptyTask), 'ERRO E_INTERNAL', 'Image vazia numa tarefa em execução');
+  const view = (w: World, image: string): string => {
+    const { running: _running, ...service } = baseService('gmn_gmn-web', image, 1);
+    return `${JSON.stringify([service])}\n`;
+  };
+  const ambiguous: ReadonlyArray<readonly [string, (w: World) => { exitCode: number; stdout: string; stderr: string }]> = [
+    ['no such service de outro serviço, spec no stdout', (w) => ({ exitCode: 1, stdout: view(w, `gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_outro-servico\n' })],
+    ['no such service de outro serviço, stdout []', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_outro-servico\n' })],
+    ['no such service do web, mas spec no stdout', (w) => ({ exitCode: 1, stdout: view(w, `gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_gmn-web\n' })],
+    ['stderr com linha a mais', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_gmn-web\naviso qualquer\n' })],
+    ['saída 0 sem stdout', () => ({ exitCode: 0, stdout: '', stderr: '' })],
+  ];
+  for (const [label, answer] of ambiguous) {
+    const w = world();
+    w.scenario.preDeployInspect = new Map([['gmn_gmn-web', answer(w)]]);
+    refusedBeforeStep9(await deploy(w), 'ERRO E_INTERNAL', label);
+  }
+  // a ausência exata (saída ≠ 0, stdout vazio ou [], stderr = a linha do nome consultado) continua valendo como "serviço não existe"
+  for (const stdout of ['', '[]\n']) {
+    const absent = world();
+    absent.scenario.preDeployInspect = new Map([['gmn_gmn-web', { exitCode: 1, stdout, stderr: 'Error: no such service: gmn_gmn-web\n' }]]);
+    const r = await deploy(absent);
+    assert.equal(r.outcome.exitCode, 0, `ausência exata (${JSON.stringify(stdout)}): ${String(r.outcome.stderr)}`);
+  }
+});
+
+test('revisão do PR #82 (rodada 5, item 3): PD-06 exige CurrentState Running de cada réplica (DesiredState Running) antes de conferir o id: réplica Starting ⇒ PD-06; réplica Failed com desired Running ⇒ PD-06; histórico (Shutdown/Failed com desired Shutdown) + réplica saudável ⇒ passa', async () => {
+  for (const [label, state] of [['Starting', { state: 'Starting 1 second ago' }], ['Failed com desired Running', { state: 'Failed 2 seconds ago', desired: 'Running' }]] as const) {
+    const w = world();
+    withWorkerReplicas(w, 1);
+    w.scenario.postDeployTaskState = new Map([['gmn_gmn-worker', state]]);
+    const r = await deploy(w);
+    refusedWith(r, 'ERRO E_POSTDEPLOY_CHECK PD-06');
+    assert.ok(!fs.existsSync(installedPath(w)), `${label}: lista não instalada`);
+  }
+  const healthy = world();
+  withWorkerReplicas(healthy, 1);
+  healthy.scenario.taskHistory = new Map([['gmn_gmn-worker', [
+    { state: 'Shutdown 5 minutes ago', desired: 'Shutdown', image: `gmn-worker:producao-${OTHER_SHA40}` },
+    { state: 'Failed 6 minutes ago', desired: 'Shutdown', image: `gmn-worker:${healthy.tag}` },
+  ]]]);
+  const ok = await deploy(healthy);
+  assert.equal(ok.outcome.exitCode, 0, String(ok.outcome.stderr));
+  const filtered = ok.runner.dockerCalls().filter((args) => args[0] === 'service' && args[1] === 'ps' && args.includes('desired-state=running'));
+  assert.ok(filtered.length > 0, 'PD-06 e a convergência consultam com o filtro de desired-state');
 });
 
 test('achado de 27/11/2026 (corrida da PD-02): redis recém-criado (primeiro deploy) ou trocado que fica 1/1 alguns segundos depois do web ⇒ o receptor ESPERA (relógio injetado, 5 s entre consultas) e o deploy passa; redis ainda 1/1 na hora não espera nada', async () => {
