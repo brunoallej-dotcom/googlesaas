@@ -135,6 +135,10 @@ fica como registro do que faltava na W5.1.
    - criação exclusiva no destino: conferir antes que o nome não existe e nunca sobrescrever;
    - `sha256sum` antes e depois, iguais ao anotado no livro;
    - quem fez, quando e o hash, no relatório do ensaio e no livro.
+
+   **Atualização 09/12/2026:** a P9.5 (PR #74) entrou na `main` antes do ensaio, então este desvio **não se aplica**: a W5.3 entrega
+   pelo canal (runbook do deploy §8.2, passos 1 a 5), e o D-01 do relatório fica "não aplicável" (spec
+   `ci-deploy-and-seal-delivery.md` §10.2, item 3). O texto acima fica como registro da decisão.
 2. **Conferência do livro contra o servidor:** antes de cada sessão de assinatura e, no mínimo, trimestralmente
    (`p1-livro-de-manifestos.md` §5).
 3. **O canal (quem, onde, credencial): decidido pelo responsável em 23/11/2026, que aceitou a recomendação abaixo** (P-9 da
