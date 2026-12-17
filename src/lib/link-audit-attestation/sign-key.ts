@@ -306,9 +306,9 @@ function isPbes2(der: Buffer): boolean {
   return der.subarray(algorithm.start, algorithm.start + PBES2_OID.length).equals(PBES2_OID);
 }
 
-/* KDF do PBES2 (aviso, não recusa; decisão do manager na revisão da W4.4): o runbook da W5 fixa os parâmetros; até lá, mínimos PROVISÓRIOS. */
+/* KDF do PBES2 (aviso, não recusa; decisão do manager na revisão da W4.4): o runbook do custodiante (§4.1) fixou o perfil PBKDF2 abaixo. */
 
-/** PBKDF2-HMAC-SHA256: recomendação atual da OWASP. Provisório até o runbook da W5. */
+/** PBKDF2-HMAC-SHA256: recomendação atual da OWASP; é o perfil fixado no runbook do custodiante (§4.1). */
 export const MIN_PBKDF2_ITERATIONS = 600_000;
 /**
  * scrypt (N, com r = 8 e p = 1): recomendação atual da OWASP; só o limiar do aviso. O runbook do custodiante (§4.1) fixou PBKDF2: com r = 8,
