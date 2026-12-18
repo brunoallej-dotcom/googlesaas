@@ -1,5 +1,12 @@
 # Fase 5: análise dos 9 avisos do `npm audit`
 
+## Atualização 18/12/2026: exceções do picomatch removidas
+As 11 exceções venceram em 17/12/2026 e o job `sca (npm audit)` passou a falhar em todos os PRs. Na reavaliação:
+
+- O **GHSA-fc5q-39xc-vjpf** foi **retirado** pelo GitHub (`withdrawn_at` 18/11/2026), e o `npm audit` não aponta mais o `picomatch` nem os pacotes que herdavam o aviso.
+- **Decisão:** lista de exceções esvaziada, sem renovar nenhuma. Se o aviso voltar, o gate volta a bloquear.
+- `npm audit --json` sobre o `package-lock.json` atual: **2 moderados, 0 altos, 0 críticos**. Os dois vêm do **GHSA-rfgr-cjwv-66j6** (ReDoS do `semver` 7.0.0 a 7.8.5, corrigido na 7.8.6), pelo `bullmq`. Não bloqueiam o gate; a correção fica para a atualização de dependências.
+
 ## Atualização 17/11/2026: picomatch (GHSA-fc5q-39xc-vjpf)
 O job `sca (npm audit)` passou a falhar em todos os PRs com um aviso **alto** novo: **GHSA-fc5q-39xc-vjpf**, ReDoS no `picomatch` até 4.0.7 (CVSS 7.5). Padrões extglob de um só ramo repetido, como `+(*)`, causam backtracking exponencial e bloqueiam o event loop. **Não há versão corrigida** (`first_patched_version: null` no banco de avisos do GitHub).
 
