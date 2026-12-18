@@ -396,7 +396,7 @@ test('CI da migração (revisão do PR #61): workflow próprio, fora do ci.yml, 
   assert.match(workflow, /^permissions:\n {2}contents: read$/m);
   assert.ok(!/secrets\.|GITHUB_TOKEN|pull_request_target|write/.test(workflow.replace(/^#.*$/gm, '')), 'sem secrets, sem escrita');
   const uses = [...workflow.matchAll(/uses: (\S+@[0-9a-f]{40})/g)].map((m) => m[1]);
-  assert.deepEqual(uses.sort(), ['actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1']);
+  assert.deepEqual(uses.sort(), ['actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce']);
   for (const action of uses) assert.ok(ci.includes(`uses: ${action}`), `${action} igual ao do ci.yml`);
   assert.ok(!/uses: [^@\n]+@(?![0-9a-f]{40}\b)/.test(workflow), 'toda ação fixada por SHA');
   assert.match(workflow, /node-version: '22'/);
