@@ -25,7 +25,7 @@ const read = (rel: string): string => fs.readFileSync(path.join(ROOT, rel), 'utf
 const CI = read('.github/workflows/ci.yml');
 const PREPARE = path.join(ROOT, '.github', 'scripts', 'seals-prepare.sh');
 const CHECKOUT = 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
-const SETUP_NODE = 'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1';
+const SETUP_NODE = 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
 const CHANGED = "if: steps.prepare.outputs.changed == 'true'";
 
 /** O bloco do job `seals` (do `  seals:` até o próximo job de dois espaços). */
