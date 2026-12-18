@@ -23,9 +23,14 @@ import type { ReceiverDeps } from './ports';
  *     Qualquer divergência ⇒ `E_DOCKER_LOAD`. Os ids voltam no `OK DEPLOYED` (`sha256:<64 hex>`).
  */
 
-const GZIP_TEST_TIMEOUT_MS = 15 * 60_000;
-const MEMBER_READ_TIMEOUT_MS = 15 * 60_000;
-const LOAD_TIMEOUT_MS = 30 * 60_000;
+/*
+ * Prazos dos filhos (revisão do PR #82, orçamento ESTIMADO do job): o pacote tem no máximo 3 GiB (`GMN_CI_BUNDLE_MAX_BYTES`). 5 min por
+ * leitura do pacote e 15 min para o `docker load` são estimativas, não medições: a duração real do `docker load` com cache frio será medida
+ * no próximo deploy de homologação (runbook §2). A soma de pior caso do `deploy` está em `deployWorstCaseMs` (deploy.ts).
+ */
+export const GZIP_TEST_TIMEOUT_MS = 5 * 60_000;
+export const MEMBER_READ_TIMEOUT_MS = 5 * 60_000;
+export const LOAD_TIMEOUT_MS = 15 * 60_000;
 const MANIFEST_MAX_BYTES = 1024 * 1024;
 const CONFIG_MAX_BYTES = 4 * 1024 * 1024;
 const LOAD_MAX_OUTPUT = 1024 * 1024;
@@ -34,7 +39,7 @@ const IMAGES_IN_BUNDLE = 2;
 /** `Config` no formato OCI (`blobs/sha256/<hex>`, Docker 25+) ou no antigo (`<hex>.json`). */
 const CONFIG_PATH = /^(?:blobs\/sha256\/([0-9a-f]{64})|([0-9a-f]{64})\.json)$/;
 const DIFF_ID = /^sha256:[0-9a-f]{64}$/;
-const LIST_TIMEOUT_MS = 15 * 60_000;
+export const LIST_TIMEOUT_MS = 5 * 60_000;
 const LIST_MAX_OUTPUT = 4 * 1024 * 1024;
 /** Teto do pacote descompactado (as duas imagens têm hoje ~1 GiB). */
 export const MAX_UNCOMPRESSED_BYTES = 8 * 1024 * 1024 * 1024;
@@ -72,6 +77,12 @@ export interface BundleListing {
 }
 
 export const imageTag = (env: DeployEnvironment, sha40: string): string => `${env}-${sha40}`;
+
+/** As DUAS referências que o `docker load` do passo 9 cria ou move (o pacote traz as duas): a única fonte delas, para o passo 9 e a recusa do 8a. */
+export const bundleRefs = (env: DeployEnvironment, sha40: string): { readonly tag: string; readonly webRef: string; readonly workerRef: string } => {
+  const tag = imageTag(env, sha40);
+  return { tag, webRef: `gmn-web:${tag}`, workerRef: `gmn-worker:${tag}` };
+};
 
 const tagsError = (note: string): ReceiverError => new ReceiverError('E_BUNDLE_TAGS', null, note);
 const loadError = (note: string): ReceiverError => new ReceiverError('E_DOCKER_LOAD', null, note);
@@ -159,9 +170,7 @@ async function verifyLoaded(entry: BundleEntry, bundle: string, deps: ReceiverDe
 
 /** Passo 9 inteiro: confere o pacote, carrega e confere as imagens carregadas. */
 export async function loadBundle(bundle: string, listing: BundleListing, env: DeployEnvironment, sha40: string, deps: ReceiverDeps): Promise<BundleImages> {
-  const tag = imageTag(env, sha40);
-  const webRef = `gmn-web:${tag}`;
-  const workerRef = `gmn-worker:${tag}`;
+  const { tag, webRef, workerRef } = bundleRefs(env, sha40);
   const entries = await bundleEntries(bundle, [webRef, workerRef], listing, deps);
   const load = await runProgram({ program: 'docker', args: ['load', '-i', bundle], env: { PATH: deps.childPath }, timeoutMs: LOAD_TIMEOUT_MS, maxOutputBytes: LOAD_MAX_OUTPUT, logStdout: true, label: 'docker load' }, deps);
   if (load.exitCode !== 0 || load.timedOut || load.overflow) throw loadError('docker load failed');

@@ -41,9 +41,15 @@ export const DATA_FOLDER_NAMES = [
   'GMN_RAIZ_DADOS_MANIFESTOS',
 ] as const satisfies readonly HostConfigName[];
 const WORKER_REPLICAS = /^(0|[1-9][0-9]?)$/;
+/**
+ * Teto de réplicas do Worker em produção (revisão do PR #82, rodada 4): o passo do receptor no `deploy.yml` é dimensionado pelo pior caso
+ * com este número (`deployWorstCaseMs`, deploy.ts; conferido em `tests/deploy-workflow.test.ts`). Acima dele, `E_HOST_CONFIG
+ * GMN_WORKER_REPLICAS` (motivo `ABOVE_MAX_WORKER_REPLICAS` no log local). Subir o teto = subir o passo do receptor no mesmo PR.
+ */
+export const MAX_WORKER_REPLICAS = 4;
 const PRODUCTION_TRAEFIK_NAME = 'gmn';
 
-export type HostVarsIssue = 'TOO_LARGE' | 'BOM' | 'NOT_UTF8' | 'CONTROL_CHARACTER' | 'SYNTAX' | 'DUPLICATE' | 'RESERVED' | 'FORBIDDEN' | 'MISSING' | 'INVALID';
+export type HostVarsIssue = 'TOO_LARGE' | 'BOM' | 'NOT_UTF8' | 'CONTROL_CHARACTER' | 'SYNTAX' | 'DUPLICATE' | 'RESERVED' | 'FORBIDDEN' | 'MISSING' | 'INVALID' | 'ABOVE_MAX_WORKER_REPLICAS';
 
 /** Recusa do arquivo: o nome (só da lista fechada vai à saída), a linha e o motivo (só ao log local). Nunca o valor. */
 function hostConfigError(issue: HostVarsIssue, name: string | null, line: number | null = null): ReceiverError {
@@ -127,7 +133,9 @@ function workerReplicasOf(vars: ReadonlyMap<string, string>, env: DeployEnvironm
   const raw = vars.get('GMN_WORKER_REPLICAS');
   if (raw === undefined) return 0;
   if (!WORKER_REPLICAS.test(raw) || (env === 'homologacao' && raw !== '0')) throw hostConfigError('INVALID', 'GMN_WORKER_REPLICAS');
-  return Number(raw);
+  const replicas = Number(raw);
+  if (replicas > MAX_WORKER_REPLICAS) throw hostConfigError('ABOVE_MAX_WORKER_REPLICAS', 'GMN_WORKER_REPLICAS');
+  return replicas;
 }
 
 function dataRootOf(vars: ReadonlyMap<string, string>, env: DeployEnvironment): string | null {

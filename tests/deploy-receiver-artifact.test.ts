@@ -157,7 +157,8 @@ if (a === 'load') done(0, 'Loaded image: ' + noise + '\\n', 'aviso ' + noise + '
 if (a === 'stack' && b === 'config') done(0, 'services: ' + noise + ' ' + (process.env.GMN_OPERATOR_EMAILS || '') + '\\n', '');
 if (a === 'stack' && b === 'deploy') { state.deployed = true; state.stack = args[args.length - 1]; state.env = { GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS: process.env.GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS, GMN_OPERATOR_EMAILS: process.env.GMN_OPERATOR_EMAILS }; state.tag = process.env.GMN_IMAGE_TAG; fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state)); done(0, 'Creating service ' + noise + '\\n', 'Since --detach=false was not specified ' + noise + '\\n'); }
 if (a === 'service' && b === 'inspect') {
-  if (!state.deployed) done(1, '[]\\n', 'Error: no such service: ' + args[2] + ' ' + noise + '\\n');
+  // a resposta EXATA do Docker a um serviço ausente (revisão do PR #82, rodada 5); o ruído segue nas saídas do load e do stack
+  if (!state.deployed) done(1, '[]\\n', 'Error: no such service: ' + args[2] + '\\n');
   done(0, JSON.stringify(args.slice(2).map((id) => service(id.replace(/^id-/, '')))) + '\\n', '');
 }
 if (a === 'service' && b === 'ps') {
