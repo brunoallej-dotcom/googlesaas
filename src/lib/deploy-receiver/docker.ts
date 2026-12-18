@@ -101,18 +101,20 @@ export const ServiceSchema = z.object({
 /** O serviço, com a especificação inteira serializada como o Docker a devolveu (para saber se o `stack deploy` a mudou). */
 export type ServiceInfo = z.infer<typeof ServiceSchema> & { readonly specJson: string };
 const ServiceArraySchema = z.array(ServiceSchema);
-const NO_SUCH_SERVICE_PREFIX = 'error: no such service: ';
+/** O texto fixo antes do nome, em minúsculas, nas duas formas do Docker CLI: com o prefixo `Error: ` e sem ele (CLI 29). */
+const NO_SUCH_SERVICE_PREFIXES = ['error: no such service: ', 'no such service: '] as const;
 const EMPTY_INSPECT_STDOUT: ReadonlySet<string> = new Set(['', '[]']);
 
 /**
- * A resposta EXATA do Docker para um serviço que não existe (revisão do PR #82, rodada 5): saída ≠ 0 (sem prazo vencido nem estouro), stdout
- * vazio ou `[]`, e o stderr é só a linha `Error: no such service: <nome consultado>` (o texto fixo sem distinção de caixa; o nome, exato).
- * Um "no such service" de OUTRO nome, uma linha a mais ou uma spec no stdout NÃO é ausência: é saída ambígua.
+ * A resposta EXATA do Docker para um serviço que não existe (revisão do PR #82, rodada 5): término normal com saída ≠ 0 (`null` é término
+ * anormal, nunca ausência), sem prazo vencido nem estouro, stdout vazio ou `[]`, e o stderr é só a linha `[Error: ]no such service: <nome
+ * consultado>` (o texto fixo sem distinção de caixa; o nome, exato). Um "no such service" de OUTRO nome, uma linha a mais ou uma spec no
+ * stdout NÃO é ausência: é saída ambígua.
  */
 function isExactAbsence(name: string, result: RunResult): boolean {
-  if (result.exitCode === 0 || result.timedOut || result.overflow || !EMPTY_INSPECT_STDOUT.has(text(result.stdout).trim())) return false;
+  if (result.exitCode === null || result.exitCode === 0 || result.timedOut || result.overflow || !EMPTY_INSPECT_STDOUT.has(text(result.stdout).trim())) return false;
   const line = text(result.stderr).trim();
-  return line.length === NO_SUCH_SERVICE_PREFIX.length + name.length && line.slice(0, NO_SUCH_SERVICE_PREFIX.length).toLowerCase() === NO_SUCH_SERVICE_PREFIX && line.slice(NO_SUCH_SERVICE_PREFIX.length) === name;
+  return NO_SUCH_SERVICE_PREFIXES.some((prefix) => line.slice(0, prefix.length).toLowerCase() === prefix && line.slice(prefix.length) === name);
 }
 
 /** `docker service inspect <nome>`: o serviço, ou `null` só na ausência exata (`isExactAbsence`). Outra falha ou saída ambígua ⇒ `ReceiverError(code)`. */

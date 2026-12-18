@@ -1017,12 +1017,16 @@ test('revisão do PR #82 (rodada 5, item 2): saída do Docker malformada ou amb�
     const { running: _running, ...service } = baseService('gmn_gmn-web', image, 1);
     return `${JSON.stringify([service])}\n`;
   };
-  const ambiguous: ReadonlyArray<readonly [string, (w: World) => { exitCode: number; stdout: string; stderr: string }]> = [
+  const ambiguous: ReadonlyArray<readonly [string, (w: World) => { exitCode: number | null; stdout: string; stderr: string }]> = [
     ['no such service de outro serviço, spec no stdout', (w) => ({ exitCode: 1, stdout: view(`gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_outro-servico\n' })],
     ['no such service de outro serviço, stdout []', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_outro-servico\n' })],
     ['no such service do web, mas spec no stdout', (w) => ({ exitCode: 1, stdout: view(`gmn-web:${w.tag}`), stderr: 'Error: no such service: gmn_gmn-web\n' })],
     ['stderr com linha a mais', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'Error: no such service: gmn_gmn-web\naviso qualquer\n' })],
     ['saída 0 sem stdout', () => ({ exitCode: 0, stdout: '', stderr: '' })],
+    ['sem o prefixo, de outro serviço', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'no such service: gmn_outro-servico\n' })],
+    ['sem o prefixo, com linha a mais', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'no such service: gmn_gmn-web\naviso qualquer\n' })],
+    ['outro prefixo', () => ({ exitCode: 1, stdout: '[]\n', stderr: 'aviso: no such service: gmn_gmn-web\n' })],
+    ['término anormal (exitCode null) com a linha exata', () => ({ exitCode: null, stdout: '[]\n', stderr: 'Error: no such service: gmn_gmn-web\n' })],
   ];
   for (const [label, answer] of ambiguous) {
     const w = world();
@@ -1030,11 +1034,14 @@ test('revisão do PR #82 (rodada 5, item 2): saída do Docker malformada ou amb�
     refusedBeforeStep9(await deploy(w), 'ERRO E_INTERNAL', label);
   }
   // a ausência exata (saída ≠ 0, stdout vazio ou [], stderr = a linha do nome consultado) continua valendo como "serviço não existe"
-  for (const stdout of ['', '[]\n']) {
-    const absent = world();
-    absent.scenario.preDeployInspect = new Map([['gmn_gmn-web', { exitCode: 1, stdout, stderr: 'Error: no such service: gmn_gmn-web\n' }]]);
-    const r = await deploy(absent);
-    assert.equal(r.outcome.exitCode, 0, `ausência exata (${JSON.stringify(stdout)}): ${String(r.outcome.stderr)}`);
+  // nas duas formas do Docker CLI: com o prefixo `Error: ` e sem ele (CLI 29)
+  for (const prefix of ['Error: ', '']) {
+    for (const stdout of ['', '[]\n']) {
+      const absent = world();
+      absent.scenario.preDeployInspect = new Map([['gmn_gmn-web', { exitCode: 1, stdout, stderr: `${prefix}no such service: gmn_gmn-web\n` }]]);
+      const r = await deploy(absent);
+      assert.equal(r.outcome.exitCode, 0, `ausência exata (${JSON.stringify(prefix)}, ${JSON.stringify(stdout)}): ${String(r.outcome.stderr)}`);
+    }
   }
 });
 

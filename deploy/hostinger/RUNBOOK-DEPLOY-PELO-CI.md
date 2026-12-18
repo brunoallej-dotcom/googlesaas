@@ -676,9 +676,10 @@ roda as verificações PD-01 a PD-08) e faz a verificação externa (EX-01 a EX-
   estava. Tag já em uso ou em transição = commit novo obrigatório. Qualquer redeploy do mesmo commit, inclusive uma mudança só de configuração do host (ex.: tirar um e-mail de operador do arquivo de variáveis), precisa de um commit novo na `main`; a recusa vem antes de qualquer mudança. (Antes da correção, o mesmo caso esperava 10 minutos
   e saía `E_CONVERGE_TIMEOUT`.)
 - **No primeiro deploy (ou com a especificação do redis trocada)**, o receptor espera o redis ficar 1/1 antes das verificações PD-01 a
-  PD-08. A convergência do web e essa espera dividem **um** orçamento de 12 minutos, contado do fim do `stack deploy`. Só se ele vencer
-  sai `E_POSTDEPLOY_CHECK PD-02` (ou `E_CONVERGE_TIMEOUT`, se o web não convergiu); então confira com `docker service ls --filter
-  name=gmn-hml_` e os logs do redis.
+  PD-08. A convergência do web e essa espera dividem **um** orçamento de 12 minutos, contado do fim do `stack deploy`. Se ele
+  vencer, sai `E_POSTDEPLOY_CHECK PD-02` (ou `E_CONVERGE_TIMEOUT`, se o web não convergiu). A PD-02 faz uma consulta própria depois da
+  espera: se o redis cair entre as duas, ela também reprova, mesmo com prazo sobrando. Nos dois casos, confira com `docker service ls
+  --filter name=gmn-hml_` e os logs do redis.
 - Estas correções só valem no host depois de reinstalar o receptor de deploy pelo H-04 (artefato com o hash novo de
   `deploy/hostinger/receivers.sha256`); com o receptor antigo, os dois comportamentos antigos continuam.
 - **Réplicas do Worker:** em produção, `GMN_WORKER_REPLICAS` vai de 0 a 4 (`MAX_WORKER_REPLICAS`); acima disso o receptor recusa com

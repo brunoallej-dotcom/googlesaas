@@ -779,8 +779,9 @@ chamador, prazo com `SIGKILL` e teto de saída). A lista de confiança usa o mó
 - **Passo 6:** o script é executado direto (`execFile`, sem shell), com as seis pastas na ordem dele e só o `PATH`. Script ausente ⇒
   `E_HOST_FOLDERS`.
 - **Passos 7 e 8:** o Worker ausente pula a conferência. "Ausente" é só a resposta **exata** do Docker ao nome consultado (revisão do
-  PR #82, rodada 5): saída ≠ 0, stdout vazio ou `[]` e o stderr é só a linha `Error: no such service: <nome consultado>`. Um "no such
-  service" de outro nome, uma linha a mais ou uma especificação no stdout é saída ambígua ⇒ `E_INTERNAL`. Em toda consulta, a `Image`
+  PR #82, rodada 5): término normal com saída ≠ 0, stdout vazio ou `[]` e o stderr é só a linha `Error: no such service: <nome
+  consultado>` ou a mesma linha sem o prefixo `Error: ` (Docker CLI 29). Um "no such service" de outro nome, uma linha a mais, uma
+  especificação no stdout ou um término anormal é saída ambígua ⇒ `E_INTERNAL`. Em toda consulta, a `Image`
   da especificação e das tarefas tem de ser não vazia e sem espaço; senão, o código da etapa (`E_INTERNAL` até o passo 9).
   - **Listagem do pacote** (revisão do PR #70, item 8), antes do espaço livre e de qualquer carga: `tar -tvzf <pacote>` em fluxo, com
     teto de saída. Valem só arquivos regulares e pastas com os nomes que o `docker save` grava nos dois armazenamentos (`manifest.json`,

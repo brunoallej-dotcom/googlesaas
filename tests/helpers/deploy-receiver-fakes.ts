@@ -152,7 +152,7 @@ export interface DockerScenario {
   /** Estado das réplicas DEPOIS do `stack deploy` (serviço → `CurrentState`/`DesiredState`), ex.: uma réplica `Starting` ou `Failed`. */
   postDeployTaskState?: Map<string, { state?: string; desired?: string }>;
   /** Resposta crua do `docker service inspect <nome>` ANTES do deploy (nome → saída), para saídas ambíguas ou malformadas. */
-  preDeployInspect?: Map<string, { exitCode: number; stdout: string; stderr: string }>;
+  preDeployInspect?: Map<string, { exitCode: number | null; stdout: string; stderr: string }>;
 }
 
 /** O que um `docker stack config|deploy` recebeu: os `-c` e os bytes de cada um NO MOMENTO da chamada. */
