@@ -131,7 +131,7 @@ existia ou o `sha256sum -c` falhou). Com `noclobber`, o shell nunca sobrescreve 
   Com `--json`, a pública derivada (`<KEY_ID>:<pública>`) também sai na saída de erro.
 
 > **Só no ensaio da W5 (pacote da coleta SIMULADA, spec do P1 §5.7):** acrescente `--simulated` às opções do `sign` (por exemplo, antes de
-> `--json`), com `--key-id <KEY_ID_ENSAIO>` (prefixo `ensaio-`; outra chave dá `SIGN_KEY_MODE_MISMATCH`). Sem ela, o `sign` recusa o pacote simulado (`SIGN_SIMULATED_PACKAGE`, código 3) antes da confirmação e da frase; com ela, a
+> `--json`), com `--key-id <KEY_ID_ENSAIO>` (prefixo `ensaio-`; outra chave dá `SIGN_KEY_MODE_MISMATCH`). Sem ela, o `sign` recusa com código 3, antes da confirmação e da frase: com `--key-id ensaio-…` quem recusa é a trava da chave (`SIGN_KEY_MODE_MISMATCH`, antes de ler o pacote); com outro id, a do pacote simulado (`SIGN_SIMULATED_PACKAGE`); com ela, a
 > tela da confirmação mostra "ATENÇÃO: SIMULADA — ensaio". `--simulated` com pacote real também é recusado. **Em produção, nunca.**
 
 ### 3.1 O que o custodiante faz durante a execução
@@ -157,9 +157,9 @@ subshell que para no primeiro erro e nunca sobrescreve um recibo:
   RECIBO=<PASTA_DE_RECIBOS>/<AUDITORIA>-seal-<NNNN>.json
   test ! -e "$RECIBO" || { echo "PARE: já existe recibo com esse nome; nada foi movido"; exit 1; }
   sha256sum <PASTA_DE_MANIFESTOS>/<AUDITORIA>/seal-<NNNN>.json
-  chmod 0444 "$SAIDA"
   ln "$SAIDA" "$RECIBO"      # link exclusivo: falha se o destino existir (mesmo sistema de arquivos)
-  rm "$SAIDA" )
+  rm "$SAIDA"
+  chmod 0444 "$RECIBO" )     # só no fim: num arquivo 0444 o rm pararia para pedir confirmação no terminal (achado A-03)
 ```
 
 Anotar o `sha256sum` do manifesto e o recibo no livro (§2 do livro) e copiar o recibo para o dossiê parte B. O recibo só vai
@@ -265,6 +265,9 @@ echo "código de saída: $?"
   Uma pasta de chave que já existia nunca é apagada para "abrir caminho".
 - A chave em claro só passa pelo pipe (memória), nunca por disco. A frase é pedida pelo `openssl pkcs8` no terminal, duas vezes.
   **Nunca** use `-passout` nem `-passin` com valor: ficaria em `ps`, no histórico e em `/proc`.
+- **Conferir a frase pelo papel ANTES de registrar a pública na lista (D-04 do ensaio, 18/12/2026).** Digitar a frase duas vezes na
+  geração só prova que as duas digitações são iguais, não que o papel está certo. Com a tela limpa e lendo do papel, a frase tem de
+  abrir a chave (o comando da pública, abaixo, já serve). Se não abrir, a chave ainda não foi registrada: destrua-a (§10) e gere outra.
 - `-iter` pode ser maior que 600 000, nunca menor; `-v2prf hmacWithSHA256` é obrigatório (sem ele o PRF é HMAC-SHA1). **Não** use
   `-scrypt` (§4.1, achado A-01).
 - Pública para a lista (32 bytes em base64url; a frase é pedida de novo):

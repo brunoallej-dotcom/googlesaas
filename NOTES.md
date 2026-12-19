@@ -363,9 +363,26 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
   AES-256-CBC, por causa do **achado A-01**: o scrypt N = 2^17 do runbook passa do limite padrão de 32 MiB do scrypt no OpenSSL, na
   geração e na decifragem pelo `sign`. O runbook do custodiante §4.1, §4.3 e §4.4 passou a fixar o PBKDF2 (#86);
   o código do `sign` não muda.
-- **Lista de confiança da homologação** com a chave do ensaio: PR #85 (aberto). **Receptor de deploy** (PD-02 com espera e redeploy do
-  mesmo commit): PR #82 em revisão.
-- **Próximo:** merge do #82 e do #85, reinstalação do receptor (H-04) pelo responsável, deploy de homologação, AUD, `ENROLL` e coleta.
+- **Lista de confiança da homologação** com a chave do ensaio: PR #85 (mesclado, `4f0c23f`). **Receptor de deploy** (PD-02 com espera e
+  redeploy do mesmo commit): PR #82 (mesclado, `6b78400`).
+- **Depois:** tudo feito na rodada seguinte (receptor reinstalado, deploy de homologação, AUD, `ENROLL` e coleta).
+
+## Rodada de 17 a 19/12/2026 — ensaio W5.3 até a assinatura (Claude como manager)
+
+- **Receptor e deploys de homologação:** H-04 repetido com o receptor do `6b78400`. Primeiro deploy aceito pelo receptor de ponta a ponta
+  em 18/12 (`6b78400`, receptor em 2 min 14 s) e outro no mesmo dia (`fad6aa5`, 2 min 11 s), os dois com EX-01 200, EX-02 401 e EX-03 401.
+  `docker load` do pacote de 233 270 144 bytes: 37,6 s, com imagens anteriores já no host (não é medida de cache frio).
+- **Auditoria do ensaio `aud-3703f2e350aaa03d`** (dados sintéticos): `ENROLL` pela interface, coleta SIMULADA, `export` atestável e conferência
+  do relatório, com os controles negativos esperados (S-01 a S-05).
+- **D-04 (incidente):** a frase da chave `ensaio-w5-20261209` se perdeu antes de qualquer assinatura. Ela está `revoked` na lista e foi
+  trocada pela `ensaio-w5-20261218` (#87, `fad6aa5`), com outro deploy e nova aprovação do mesmo pacote.
+- **Assinatura offline em 19/12** (S-10): `seq` 1, `sealSha256` `7d077cfc…`, arquivo `8323a094…`.
+- **Correções dos roteiros** (A-02, A-03, D-04 e D-05): runbook do custodiante §3, §3.2 e §4.3 e o modelo do relatório. O código não mudou.
+- **Dependências:** `actions/setup-node` 7.2.0 (#81).
+- **Primeira entrega de manifesto pelo canal do CI em 19/12** (S-11): PR #88 (`d4aa290`), `seals-verify` verde e `seals-deliver` com
+  `WRITTEN` no ambiente `homologacao`; o sha256 é o mesmo na estação, no recibo, no CI e no host. Nenhuma cópia manual (D-01 não se aplica).
+- **Próximo:** prévia `AUTHENTICATED`, finalização e `RUN_CONFIRMED` (S-12 a S-15), destruição das chaves de ensaio (S-17) e o
+  `p1-relatorio-ensaio.md`. Depois, a G2.
 
 ## Roadmap P1 (espelho de `docs/plan/implementation-waves.md`, que é a fonte da verdade)
 
@@ -378,7 +395,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 | R1 | Confirmação de resultados pelo livro (ADR-0002) | ✅ R1.1–R1.6 mergeadas (#39, #41, #45, #46, #49 e o PR da R1.6); portão da R1 satisfeito no código |
 | R2 | Proveniência registrada no resultado (portão antes do primeiro resultado de produção) | ✅ R2.1 (#55) e R2.2 (#57) |
 | W4 | CLI `sign` (manifesto `v2`) | ✅ W4.1–W4.6 mergeadas (#38, #40, #42, #44, #48, #50); artefato único reproduzível, conferido no CI sob `--permission` |
-| W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); pilha de homologação no ar; W5.3 (ensaio) em execução desde 09/12/2026 |
+| W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); pilha de homologação no ar; W5.3 (ensaio) em execução desde 09/12/2026; assinatura offline e entrega pelo CI feitas em 19/12/2026 (#88); faltam S-12 a S-17 e o relatório |
 | W6 | Coleta LIVE nova da AUD-001 (autorização escrita específica) | ⬜ |
 
 ## Roadmap dos portões de produção fora do P1 (espelho da mesma fonte)
@@ -389,6 +406,6 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 | G1.a | Volumes, segredos, chave de log, exportação dos logs e backups | ✅ #54 |
 | G1.b | Guarda no Supabase (adaptador, contrato R6-10, migração proposta, reconciliação, runbook) | ✅ no código: G1.b.1 (#56), G1.b.2a (#61), G1.b.2b (#64); laboratório e PG-G08 concluídos (PG-G08 da VPS em 09/12/2026, #83); com o responsável: secrets e rotina da reconciliação |
 | G1.c | Papel administrativo: só o aceite formal do 403 (Q6 = 3) | ✅ aceite formal em 23/11/2026 |
-| P-9 | Deploy pelo CI e canal de manifestos (P9.1–P9.5; spec `ci-deploy-and-seal-delivery.md`) | 🟡 código completo (P9.1 #66, P9.2 #68, P9.4 #69, P9.3a #70, P9.3b #72, P9.5 #74); H-01 a H-10 feitos em 23 e 27/11 (correções #75, #76, #77); stack `gmn-hml` de pé; falta um deploy aceito pelo receptor de ponta a ponta e a primeira entrega em homologação (runbook §2 e §8) |
+| P-9 | Deploy pelo CI e canal de manifestos (P9.1–P9.5; spec `ci-deploy-and-seal-delivery.md`) | 🟡 código completo (P9.1 #66, P9.2 #68, P9.4 #69, P9.3a #70, P9.3b #72, P9.5 #74); H-01 a H-10 feitos em 23 e 27/11 (correções #75, #76, #77); stack `gmn-hml` de pé; deploys de homologação aceitos pelo receptor de ponta a ponta em 18/12/2026 (`6b78400` e `fad6aa5`) e primeira entrega de manifesto em 19/12/2026 (#88, `WRITTEN`); faltam os passos 6 a 9 do runbook §8.2 (G2) e o provisionamento de produção |
 | G2 | Ensaio em homologação (16 ensaios, 2 atestações), depois do relatório da W5 | ⬜ |
 | G3 | Portão de produção ou piloto mínimo declarado | ⬜ |
