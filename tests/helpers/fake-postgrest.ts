@@ -45,6 +45,7 @@ function matches(row: Row, { column, operator, value }: Filter): boolean {
     case 'neq': return cell !== null && cell !== value;
     case 'in': return cell !== null && listOf(value).includes(cell);
     case 'not.in': return cell !== null && !listOf(value).includes(cell);
+    case 'not.is': return cell !== null;
     case 'like': return cell !== null && likePattern(value).test(cell);
     default: throw new Error(`PostgREST de teste: operador não suportado: ${operator}`);
   }

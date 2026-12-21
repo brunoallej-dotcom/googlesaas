@@ -130,6 +130,11 @@ export interface SavedCampaignSummary {
  * Única porta para os dados de conta (ADR-0005). Toda função recebe o `TenantScope` da sessão ou da auditoria e TODO acesso filtra por
  * `organization_id`: a chave de serviço ignora o RLS, então o filtro daqui é a barreira. Recurso de outra conta = recurso inexistente.
  */
+/** A palavra-chave só se compara depois de normalizada, então a lista da empresa vem inteira (sem os relatórios) antes do filtro. */
+const MAX_AUDITS_PER_PLACE = 1000;
+/** Quantas auditorias da mesma palavra-chave têm a coleta conferida (os identificadores vão na URL da consulta). */
+const MAX_AUDITS_WITH_BATTLEFIELD = 50;
+
 export class GmnRepository {
   private readonly logger = new StructuredLogger('SYSTEM');
 
@@ -649,21 +654,29 @@ export class GmnRepository {
     if (!supabase) return [];
     const { data, error } = await supabase
       .from('gmn_audits')
-      .select('id, status, target_keyword, updated_at, battlefield_payload')
+      .select('id, status, target_keyword, updated_at')
       .eq('organization_id', scope.organizationId)
       .eq('place_id', placeId)
       .order('created_at', { ascending: false })
-      .limit(30);
+      .limit(MAX_AUDITS_PER_PLACE);
     if (error) throw new Error(`Falha ao consultar auditorias do lead: ${error.message}`);
     const wanted = normalizeAuditKeyword(keyword);
-    return ((data ?? []) as unknown as Record<string, unknown>[])
-      .filter((row) => normalizeAuditKeyword(String(row.target_keyword ?? '')) === wanted)
-      .map((row) => ({
-        id: String(row.id),
-        status: String(row.status),
-        updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
-        hasBattlefield: row.battlefield_payload !== null && row.battlefield_payload !== undefined,
-      }));
+    const matching = ((data ?? []) as unknown as Record<string, unknown>[]).filter((row) => normalizeAuditKeyword(String(row.target_keyword ?? '')) === wanted);
+    if (matching.length === 0) return [];
+    const collected = await supabase
+      .from('gmn_audits')
+      .select('id')
+      .eq('organization_id', scope.organizationId)
+      .in('id', matching.slice(0, MAX_AUDITS_WITH_BATTLEFIELD).map((row) => String(row.id)))
+      .not('battlefield_payload', 'is', null);
+    if (collected.error) throw new Error(`Falha ao consultar auditorias do lead: ${collected.error.message}`);
+    const withBattlefield = new Set(((collected.data ?? []) as { id: string }[]).map(({ id }) => id));
+    return matching.map((row) => ({
+      id: String(row.id),
+      status: String(row.status),
+      updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+      hasBattlefield: withBattlefield.has(String(row.id)),
+    }));
   }
 
   /** Tudo o que o Worker precisa para executar (lead, palavra-chave, centro, grade), lido do banco: nada vem do job nem do cliente. */

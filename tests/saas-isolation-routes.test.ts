@@ -148,12 +148,21 @@ test('com o Worker parado, pedir de novo publica o job da auditoria que já est�
   const { enqueue } = await routes();
   database.tables.gmn_audits = database.tables.gmn_audits.filter(({ id }) => id !== a.completed.auditId);
   const row = database.tables.gmn_audits.find(({ id }) => id === a.queued.auditId)!;
-  row.updated_at = new Date(Date.now() - 3 * 60_000).toISOString();
+  const now = Date.now;
+  const middleOfWindow = Math.floor(now() / 600_000) * 600_000 + 300_000; // os três pedidos caem na mesma janela de republicação
+  row.updated_at = new Date(middleOfWindow - 3 * 60_000).toISOString();
   const total = database.tables.gmn_audits.length;
-  const answer = await call(enqueue, await customerToken(USER_A), { body: { leadId: a.campaign.leads[0]!.id, targetKeyword: KEYWORD } });
-  assert.deepEqual([answer.status, answer.body.code, answer.body.auditId], [409, 'ALREADY_RUNNING', a.queued.auditId]);
+  Date.now = () => middleOfWindow;
+  try {
+    for (let request = 0; request < 3; request++) {
+      const answer = await call(enqueue, await customerToken(USER_A), { body: { leadId: a.campaign.leads[0]!.id, targetKeyword: KEYWORD } });
+      assert.deepEqual([answer.status, answer.body.code, answer.body.auditId], [409, 'ALREADY_RUNNING', a.queued.auditId]);
+    }
+  } finally {
+    Date.now = now;
+  }
   assert.equal(database.tables.gmn_audits.length, total);
-  assert.deepEqual(redis.jobs.map(({ data }) => data), [{ auditId: a.queued.auditId }]);
+  assert.deepEqual(redis.jobs.map(({ data }) => data), [{ auditId: a.queued.auditId }], 'pedidos repetidos publicam um job só');
   assert.ok(isJobOfAudit(redis.jobs[0]?.jobId, a.queued.auditId));
 });
 

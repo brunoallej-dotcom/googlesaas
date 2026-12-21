@@ -29,9 +29,16 @@ export function getAuditQueue(): Queue<AuditQueueJob> {
   return auditQueueInstance;
 }
 
-/** Identificador de uma nova publicação do mesmo trabalho (o BullMQ ignora um `jobId` que já existe). */
-export function republishedJobId(auditId: string): string {
+const REPUBLISH_WINDOW_MS = 10 * 60_000;
+
+/** Identificador de uma retomada: sempre uma nova publicação (o BullMQ ignora um `jobId` que já existe). */
+export function resumedJobId(auditId: string): string {
   return `${auditId}-resume-${Date.now()}`;
+}
+
+/** Identificador da republicação de quem já está na fila: um por janela de 10 min, para pedidos repetidos não encherem a fila. */
+export function republishedJobId(auditId: string, now: number = Date.now()): string {
+  return `${auditId}-resume-${Math.floor(now / REPUBLISH_WINDOW_MS)}`;
 }
 
 /** O job é mesmo desta auditoria? O `jobId` nasce do `auditId`: divergência é job adulterado. */

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, afterEach, beforeEach, test } from 'node:test';
 import type { DiagrammerOutput } from '../src/types/gmn';
 import { GmnRepository, gmnRepository } from '../src/lib/supabase';
@@ -133,6 +134,14 @@ test('retomada: quem leu um estado que já mudou não devolve a auditoria para a
   const running = seenOf(auditId);
   assert.equal(await gmnRepository.requeueAuditForResume(testScope, auditId, { ...running, updatedAt: '2020-01-01T00:00:00.000Z' }), false, 'a execução deu sinal depois da leitura');
   assert.equal(seenOf(auditId).status, 'RUNNING_EXTRACTION');
+});
+
+test('dedupe: a auditoria da mesma palavra é encontrada mesmo atrás de dezenas de outras da mesma empresa', async () => {
+  const [oldest] = database.tables.gmn_audits.filter(({ id }) => id === a.queued.auditId);
+  oldest!.created_at = '2026-01-01T00:00:00.000Z';
+  for (let i = 0; i < 40; i++) await gmnRepository.createAuditJob(testScope, { ...a.queued, auditId: randomUUID(), targetKeyword: `outra palavra ${i}` });
+  const found = await gmnRepository.listAuditsForLeadKeyword(testScope, PLACE, KEYWORD.toUpperCase());
+  assert.deepEqual(found.map(({ id, hasBattlefield }) => [id, hasBattlefield]).sort(), [[a.completed.auditId, true], [a.queued.auditId, false]].sort());
 });
 
 test('MT-09: a rodada anterior de outra conta nunca vira base de comparação', async () => {
