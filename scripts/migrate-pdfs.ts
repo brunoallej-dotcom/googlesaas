@@ -194,6 +194,8 @@ async function main(): Promise<void> {
       process.env.SUPABASE_PRIVATE_AUDIT_BUCKET = bucket; // só no ambiente deste processo; .env.local não é tocado
       const { resolvePdfWithFallbacks } = await import('@/lib/pdf/download-chain');
       const { gmnRepository } = await import('@/lib/supabase');
+      const { operationsScope } = await import('@/lib/accounts/audit-scope');
+      const scope = await operationsScope();
       const { createSessionToken, OPERATOR_SESSION_VERSION, SESSION_COOKIE } = await import('@/lib/auth/session');
       const { sessionSecretFrom } = await import('@/lib/auth/guard');
       const operator = (process.env.GMN_OPERATOR_EMAILS ?? '').split(/[,;\s]+/)[0] ?? '';
@@ -202,7 +204,7 @@ async function main(): Promise<void> {
       const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-g1-vazio-'));
       for (const item of inventory.items) {
         if (!item.local) continue;
-        const state = await gmnRepository.getAuditState(item.auditId);
+        const state = await gmnRepository.getAuditState(scope, item.auditId);
         const diagrammer = state?.diagrammer as import('@/types/gmn').DiagrammerOutput | undefined;
         const chain = await resolvePdfWithFallbacks(item.auditId, diagrammer, { supabase, bucket, roots: [path.join(emptyDir, 'a'), path.join(emptyDir, 'b')], regenerate: async () => null });
         add(`cadeia de leitura só com o bucket privado: ${item.auditId.slice(0, 8)}`, chain.status === 200 && chain.source === 'private-bucket' && sha256(chain.body) === item.local.sha256, chain.status === 200 ? `fonte ${chain.source}, SHA ${sha256(chain.body).slice(0, 16)}` : chain.error);

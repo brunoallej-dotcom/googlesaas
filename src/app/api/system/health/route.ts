@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isErrorResponse, requireOperator } from '@/lib/auth/require-operator';
+import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 import { gmnRepository } from '@/lib/supabase';
 import { configurationPresence, overallStatus, staleMinutesFromEnv, type ComponentStatus, type HealthReport } from '@/lib/system-health';
@@ -26,7 +27,10 @@ export async function GET(request: Request): Promise<NextResponse> {
     let supabase: ComponentStatus = 'OK';
     let recent: HealthReport['recentAudits'] = [];
     try {
-      recent = await gmnRepository.listRecentAuditActivity(8);
+      // Só a atividade da conta interna: o operador não abre dados de clientes por aqui.
+      const internal = await requireTenant(request);
+      if (isErrorResponse(internal)) supabase = 'DOWN';
+      else recent = await gmnRepository.listRecentAuditActivity(internal.scope, 8);
     } catch {
       supabase = 'DOWN';
     }

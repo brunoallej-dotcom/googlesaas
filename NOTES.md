@@ -411,13 +411,16 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 ## Roadmap SaaS multi-cliente (espelho de `docs/plan/implementation-waves.md`)
 
 Decisão do responsável em 21/12/2026: o produto será vendido como SaaS (cada cliente faz buscas, auditorias e relatórios, vendo só o que é seu;
-cobrança por fora no começo). Spec `docs/specs/saas-multi-tenant-v1.md` (**aprovada em 21/12/2026**, perguntas Q1 a Q11 decididas como recomendadas). Hoje o sistema continua sendo de um operador só, até a S2.
+cobrança por fora no começo). Spec `docs/specs/saas-multi-tenant-v1.md` (**aprovada em 21/12/2026**, perguntas Q1 a Q11 decididas como recomendadas). O login de clientes está desligado (`GMN_SAAS_CUSTOMER_LOGIN`) e só pode ser ligado depois da S3 (cotas).
+
+**Regra de deploy:** a partir da S2b, nenhum deploy da `main` sai sem as migrações `005` e `006` aplicadas no banco daquele ambiente (com parada;
+runbook §0). Vale também para levar só a Fase 6 à produção. As duas seguem em `supabase/proposed/`, **não aplicadas em lugar nenhum**.
 
 | Onda | Entrega | Status |
 |---|---|---|
 | S0 | Spec, ADR-0005, modelo de ameaças e plano | ✅ (PR #93) |
-| S1 | Contas e identidade | ⬜ |
-| S2 | Isolamento dos dados por conta | ⬜ |
+| S1 | Contas e identidade | ✅ (PRs #94 e #95) |
+| S2 | Isolamento dos dados por conta | 🟡 S2a migração `006` (PR #96) e S2b repositório, rotas, fila e Worker em revisão; falta S2c (PDFs por conta e varredura final) |
 | S3 | Cotas de consumo | ⬜ |
 | S4 | Console do operador | ⬜ |
 | S5 | Experiência do cliente | ⬜ |

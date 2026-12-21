@@ -33,6 +33,10 @@
   seria usado. `gh secret list` (sem `--env`) não pode listar nenhum dos nomes da tabela do H-03.
 - **Deploy de produção só pelo workflow** (`CLAUDE.md`). O caminho manual antigo (`build-images.sh` + `scp` + `docker load` +
   `docker stack deploy`) é histórico e **proibido em produção** (`GUIA-DE-IMPLANTACAO.md` §1–§2).
+- **A partir da onda S2b do SaaS, a versão da `main` exige as migrações `005` e `006` no banco do ambiente**, em homologação e em produção,
+  inclusive para levar só a Fase 6. Sem elas nenhuma tela de campanhas ou auditorias abre (`503`). Ordem, com parada: parar web e Worker →
+  cópia de segurança do banco → `005` e `006` → deploy (spec `docs/specs/saas-multi-tenant-v1.md` §10). Migração em produção só com
+  autorização escrita do responsável.
 - **Nada é apagado no host** num incidente ou rollback: manifestos, imagens, stacks, pastas e secrets ficam
   (`PLANO-DE-ROLLBACK.md`).
 - **Pré-requisitos de código na `main`:** P9.2 (lista de confiança `link-audit-seals/<amb>/trust-keys.txt` e o check `seals`), P9.3a
@@ -762,6 +766,8 @@ Pela spec §10.3 e pelo `PLANO-DE-ROLLBACK.md`:
 - **Da aplicação (emergência):** `docker service rollback "${STACK}_gmn-web"` por você, no host, registrado como desvio no
   relatório; depois, o commit de reversão e o deploy normal, para o host voltar a bater com a `main`. **Nunca** para imagem anterior
   ao livro depois do primeiro `ENROLL` (R6-09; o receptor não sabe disso, é regra sua).
+- **Depois da migração `006`, nunca para imagem anterior à S2b:** a versão antiga lê, mas não grava mais nada (falta a conta em cada linha).
+  Para voltar de fato é preciso reverter antes a `006`, e isso só existe enquanto não houver dado de cliente.
 - **Antes de qualquer `docker service rollback` do web, compare a lista de confiança.** O rollback de serviço volta a especificação
   anterior **inteira**, inclusive a variável `GMN_LINK_AUDIT_EVIDENCE_TRUST_KEYS`: se o último deploy revogou uma chave, o rollback a
   reativaria no servidor, enquanto o receptor continua com a lista revogada instalada. Compare só os hashes (o valor nunca é impresso):

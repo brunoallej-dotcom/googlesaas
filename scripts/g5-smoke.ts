@@ -30,6 +30,8 @@ async function main(): Promise<void> {
   const { dumpRows, diffRows } = await import('@/lib/pdf/migration-rows');
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error('Supabase não configurado.');
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const scope = await operationsScope();
   const supabaseHost = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).host;
 
   const readTable = async (table: string): Promise<Record<string, unknown>[]> => {
@@ -109,19 +111,19 @@ async function main(): Promise<void> {
     before = await dumpRows(readTable);
     check('antes: despejo das 5 tabelas', true, Object.entries(before.tables).map(([t, r]) => `${t}=${Object.keys(r).length}`).join(' '));
 
-    await gmnRepository.saveProspectingCampaign({
+    await gmnRepository.saveProspectingCampaign(scope, {
       campaignId, city: MARKER_CITY, stateCode: 'GO', nicheKeyword: MARKER_KEYWORD,
       centerCoordinates: target.coordinates, leads, executedAt: new Date().toISOString(),
     });
     check('INSERT: campanha e 10 leads de teste', true, `campanha ${campaignId.slice(0, 8)}`);
 
     const payload = { auditId, lead: target, targetKeyword: MARKER_KEYWORD, interestCenter: target.coordinates, gridZoom: '15z', gridStepMeters: 500 };
-    await gmnRepository.createAuditJob(payload);
+    await gmnRepository.createAuditJob(scope, payload);
     check('INSERT: auditoria QUEUED (createAuditJob)', true, `auditoria ${auditId.slice(0, 8)}`);
 
     const { processAuditJob } = await import('@/workers/audit-worker');
     const progress: number[] = [];
-    const job = { id: 'g5-smoke', data: payload, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
+    const job = { id: 'g5-smoke', data: { auditId }, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
     console.log = () => undefined; // os agentes registram JSON
     const first = await processAuditJob(job as never);
     const second = await processAuditJob(job as never); // job duplicado/reentregue
@@ -130,7 +132,7 @@ async function main(): Promise<void> {
     check('Worker: job duplicado é ignorado (claim CAS)', 'skipped' in second && second.skipped === true, JSON.stringify(second));
     check('Serper simulado (49 pontos), 0 chamadas externas', serperMockCalls === 49 && blocked.length === 0, `simulado ${serperMockCalls}, bloqueadas ${blocked.length}`);
 
-    const state = await gmnRepository.getAuditState(auditId);
+    const state = await gmnRepository.getAuditState(scope, auditId);
     const points = (state?.battlefield as { points?: unknown[] } | undefined)?.points?.length ?? 0;
     check('UPDATE: estado final COMPLETED com 49 pontos e PDF', state?.status === 'COMPLETED' && points === 49 && Boolean(state?.diagrammer), `status ${String(state?.status)}, pontos ${points}`);
     const { data: auditRow } = await supabase.from('gmn_audits').select('created_at, updated_at').eq('id', auditId).maybeSingle();

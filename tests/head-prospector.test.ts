@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { HeadProspectorAgent } from '../src/agents/head-prospector';
+import { testScope } from './helpers/tenant-scopes';
 
 type SerperPlace = { placeId?: string; cid?: string; title: string; latitude: number; longitude: number };
 const place = (index: number): SerperPlace => ({
@@ -47,7 +48,7 @@ test('Head Agent substitui repetidos na segunda página e persiste 10 distintos 
   mockSerper([
     place(19), place(4), place(20), ...Array.from({ length: 17 }, (_, index) => place(index + 21)),
   ]);
-  const result = await new HeadProspectorAgent().executeProspecting({
+  const result = await new HeadProspectorAgent().executeProspecting(testScope, {
     city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Clínica de Estética',
   });
   assert.equal(result.leads.length, 10);
@@ -59,7 +60,7 @@ test('Head Agent substitui repetidos na segunda página e persiste 10 distintos 
 test('Head Agent falha claramente quando Serper repete a primeira página inteira', async () => {
   mockSerper(page1);
   await assert.rejects(
-    new HeadProspectorAgent().executeProspecting({
+    new HeadProspectorAgent().executeProspecting(testScope, {
       city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Clínica de Estética',
     }),
     /somente 6 estabelecimentos únicos.*Nenhum lead foi salvo/
@@ -72,7 +73,7 @@ test('não cria 10 empresas fictícias quando não há provedor configurado', as
   delete process.env.DATAFORSEO_LOGIN;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   await assert.rejects(
-    new HeadProspectorAgent().executeProspecting({
+    new HeadProspectorAgent().executeProspecting(testScope, {
       city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Clínica de Estética',
     }),
     /Não foi possível obter resultados reais/
@@ -84,7 +85,7 @@ test('dados de demonstração só são usados se GMN_DEMO_MODE=true', async () =
   delete process.env.DATAFORSEO_LOGIN;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   process.env.GMN_DEMO_MODE = 'true';
-  const result = await new HeadProspectorAgent().executeProspecting({
+  const result = await new HeadProspectorAgent().executeProspecting(testScope, {
     city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Clínica de Estética',
   });
   assert.equal(result.leads.length, 10);

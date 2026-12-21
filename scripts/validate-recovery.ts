@@ -28,6 +28,8 @@ async function main(): Promise<void> {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error('Supabase não configurado.');
   const host = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).host;
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const scope = await operationsScope(); // o diagnóstico cobre só a conta interna
 
   const snapshot = async (): Promise<Record<string, string>> => {
     const out: Record<string, string> = {};
@@ -48,13 +50,13 @@ async function main(): Promise<void> {
   const add = (auditId: string, check: string, passed: boolean, detail: string): void => { checks.push({ auditId: auditId.slice(0, 8), check, passed, detail }); };
 
   try {
-    const { data: rows, error } = await supabase.from('gmn_audits').select('id, lead_id, place_id, target_keyword, status, judge_payload, battlefield_payload, updated_at').order('created_at', { ascending: true });
+    const { data: rows, error } = await supabase.from('gmn_audits').select('id, lead_id, place_id, target_keyword, status, judge_payload, battlefield_payload, updated_at').eq('organization_id', scope.organizationId).order('created_at', { ascending: true });
     if (error) throw new Error(error.message);
     const log = console.log;
 
     for (const row of (rows ?? []) as Record<string, unknown>[]) {
       const id = String(row.id);
-      const state = await gmnRepository.getAuditState(id);
+      const state = await gmnRepository.getAuditState(scope, id);
       if (!state) { add(id, 'ler estado', false, 'não encontrado'); continue; }
 
       if (row.status !== 'COMPLETED') {
@@ -70,11 +72,11 @@ async function main(): Promise<void> {
       add(id, 'Battlefield com 49 pontos', hasReusableBattlefield(state), `pontos: ${(state.battlefield as { points?: unknown[] })?.points?.length}`);
       add(id, 'Score Juiz histórico preservado', (state.judge as { overallScore?: number })?.overallScore === raw?.overallScore && raw?.scoreMethod === undefined, `gravado ${raw?.overallScore}%, método ${raw?.scoreMethod ?? 'histórico (sem scoreMethod)'}`);
 
-      const latest = await gmnRepository.getLatestCompletedAudits([String(row.place_id)], String(row.target_keyword));
+      const latest = await gmnRepository.getLatestCompletedAudits(scope, [String(row.place_id)], String(row.target_keyword));
       add(id, 'localizada pela empresa + palavra-chave (como a UI)', Boolean(latest[String(row.place_id)]), 'getLatestCompletedAudits');
 
-      const lead = await gmnRepository.getLeadById(String(row.lead_id));
-      add(id, 'lead e campanha reabertos', Boolean(lead) && Boolean(await gmnRepository.getCampaignWithLeads(lead!.campaignId)), lead?.businessName ?? 'lead ausente');
+      const lead = await gmnRepository.getLeadById(scope, String(row.lead_id));
+      add(id, 'lead e campanha reabertos', Boolean(lead) && Boolean(await gmnRepository.getCampaignWithLeads(scope, lead!.campaignId)), lead?.businessName ?? 'lead ausente');
       if (!lead) continue;
 
       const source = reportSourceFromAuditState(state, lead);
@@ -83,7 +85,7 @@ async function main(): Promise<void> {
       let rendered;
       let model;
       try {
-        model = buildReportModel({ source: source.source, campaign: await gmnRepository.getCampaignSummary(lead.campaignId), generatedAt: new Date().toISOString(), regenerated: true, environment: { simulatedProviders: [] } as never });
+        model = buildReportModel({ source: source.source, campaign: await gmnRepository.getCampaignSummary(scope, lead.campaignId), generatedAt: new Date().toISOString(), regenerated: true, environment: { simulatedProviders: [] } as never });
         rendered = await renderReportPdf(model, { basemap: { provider: noBasemapProvider, status: 'NONE', notice: NO_BASEMAP_NOTICE } });
       } finally {
         console.log = log;
