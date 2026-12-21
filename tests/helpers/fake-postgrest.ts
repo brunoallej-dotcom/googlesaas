@@ -25,6 +25,12 @@ const LINKS: Readonly<Record<TenantTable, readonly Link[]>> = {
 
 interface Filter { readonly column: string; readonly operator: string; readonly value: string }
 export interface RecordedRequest { readonly method: string; readonly table: TenantTable; readonly filters: readonly Filter[]; readonly rows: readonly Row[] }
+/** Restrições de unicidade do esquema real que mudam o resultado de uma repetição. */
+const UNIQUE: Partial<Record<TenantTable, readonly string[]>> = {
+  gmn_leads: ['campaign_id', 'place_id'],
+  gmn_battlefield_rounds: ['audit_id'],
+  gmn_battlefield_points: ['round_id', 'point_index'],
+};
 type External = (url: string, init?: RequestInit) => Promise<Response>;
 
 const RESERVED = new Set(['select', 'order', 'limit', 'columns']);
@@ -55,7 +61,8 @@ export class FakePostgrest {
   readonly externalCalls: string[] = [];
   private readonly previous = { fetch: globalThis.fetch, url: process.env.NEXT_PUBLIC_SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
 
-  constructor(private readonly external?: External) {
+  /** Resposta para endereços fora do banco (ex.: Serper falso); sem ela, qualquer chamada externa é erro. */
+  constructor(public external?: External) {
     process.env.NEXT_PUBLIC_SUPABASE_URL = FAKE_SUPABASE_URL;
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'chave-de-servico-de-teste-0123456789';
     globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => this.handle(String(input instanceof Request ? input.url : input), init)) as typeof fetch;
@@ -138,6 +145,10 @@ export class FakePostgrest {
     for (const row of complete) {
       if (!row.organization_id) throw new Refused(400, '23502', `null value in column "organization_id" of relation "${table}"`);
       if (this.tables[table].some(({ id }) => id === row.id)) throw new Refused(409, '23505', `duplicate key value violates "${table}_pkey"`);
+      const unique = UNIQUE[table];
+      if (unique && [...this.tables[table], ...complete].some((other) => other !== row && unique.every((column) => other[column] === row[column]))) {
+        throw new Refused(409, '23505', `duplicate key value violates unique (${unique.join(', ')}) of "${table}"`);
+      }
       for (const { column, parent } of LINKS[table]) {
         const linked = row[column] ?? null;
         if (linked !== null && !this.tables[parent].some((candidate) => candidate.id === linked && candidate.organization_id === row.organization_id)) {

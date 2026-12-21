@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 import { accountDependencies } from '../src/lib/accounts/store';
 import { enqueueLockKey, HEARTBEAT_KEY } from '../src/lib/audit-coordinator';
 import { middleware } from '../src/middleware';
+import { isJobOfAudit } from '../src/queues/audit-queue';
 import { FakePostgrest } from './helpers/fake-postgrest';
 import { installFakeRedis } from './helpers/fake-redis';
 import { customerToken, InMemoryAccounts, INTERNAL_ORG, OPERATOR_EMAIL, ORG_A, ORG_B, requestWith, SAAS_ENV, SESSION_SECRET, USER_A, USER_B } from './helpers/saas-accounts-fixtures';
@@ -41,14 +42,14 @@ afterEach(() => {
 });
 
 type Handler = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
-interface Answer { readonly status: number; readonly body: Record<string, unknown> }
+interface Answer { readonly status: number; readonly body: Record<string, unknown>; readonly headers: Record<string, string> }
 
 async function call(handler: unknown, token: string, options: { readonly id?: string; readonly query?: string; readonly body?: unknown } = {}): Promise<Answer> {
   const { id = '', query = '', body } = options;
   const init = body === undefined ? {} : { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } };
   const response = await (handler as Handler)(requestWith(token, `/api/x${query}`, init), { params: Promise.resolve({ id }) });
   assert.equal(response.headers.get('cache-control'), 'no-store', `resposta ${response.status} sem no-store`);
-  return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  return { status: response.status, body: (await response.json()) as Record<string, unknown>, headers: Object.fromEntries(response.headers) };
 }
 
 const routes = async () => ({
@@ -59,6 +60,7 @@ const routes = async () => ({
   pdf: (await import('../src/app/api/audit/[id]/pdf/route')).GET,
   resume: (await import('../src/app/api/audit/[id]/resume/route')).POST,
   enqueue: (await import('../src/app/api/audit/enqueue/route')).POST,
+  prospect: (await import('../src/app/api/prospect/route')).POST,
 });
 const COMPLETED_QUERY = `?keyword=${KEYWORD}&placeIds=${PLACE}`;
 
@@ -132,6 +134,44 @@ test('retomar a própria auditoria enfileira só o identificador e não conta co
   assert.equal(answer.status, 202, JSON.stringify(answer.body));
   assert.deepEqual(redis.jobs.map(({ name, data }) => ({ name, data })), [{ name: 'audit', data: { auditId: a.completed.auditId } }]);
   assert.equal(row.status, 'QUEUED');
+});
+
+test('retomada: coleta gravada de outra empresa não serve; responde antes de enfileirar (senão seriam 49 consultas pagas)', async () => {
+  const { resume } = await routes();
+  const row = database.tables.gmn_audits.find(({ id }) => id === a.completed.auditId)!;
+  Object.assign(row, { status: 'FAILED', battlefield_payload: { ...(row.battlefield_payload as object), placeId: 'ChIJ_OUTRA' } });
+  assert.equal((await call(resume, await customerToken(USER_A), { id: a.completed.auditId, body: {} })).body.code, 'NOTHING_TO_RESUME');
+  assert.deepEqual([redis.jobs, row.status], [[], 'FAILED']);
+});
+
+test('com o Worker parado, pedir de novo publica o job da auditoria que já está na fila, sem criar (nem pagar) outra', async () => {
+  const { enqueue } = await routes();
+  database.tables.gmn_audits = database.tables.gmn_audits.filter(({ id }) => id !== a.completed.auditId);
+  const row = database.tables.gmn_audits.find(({ id }) => id === a.queued.auditId)!;
+  row.updated_at = new Date(Date.now() - 3 * 60_000).toISOString();
+  const total = database.tables.gmn_audits.length;
+  const answer = await call(enqueue, await customerToken(USER_A), { body: { leadId: a.campaign.leads[0]!.id, targetKeyword: KEYWORD } });
+  assert.deepEqual([answer.status, answer.body.code, answer.body.auditId], [409, 'ALREADY_RUNNING', a.queued.auditId]);
+  assert.equal(database.tables.gmn_audits.length, total);
+  assert.deepEqual(redis.jobs.map(({ data }) => data), [{ auditId: a.queued.auditId }]);
+  assert.ok(isJobOfAudit(redis.jobs[0]?.jobId, a.queued.auditId));
+});
+
+test('MT-01/MT-03: a prospecção grava a campanha e os leads só na conta da sessão', async () => {
+  const { prospect } = await routes();
+  process.env.SERPER_API_KEY = 'chave-de-teste-serper-1234';
+  database.external = async (_url, init) => {
+    const { page = 1 } = JSON.parse(String(init?.body ?? '{}')) as { page?: number };
+    return Response.json({ places: Array.from({ length: 20 }, (_, i) => ({ placeId: `ChIJ_P${page}_${i}`, cid: `${page}${i}`, title: `Empresa ${page}-${i}`, latitude: -16.33, longitude: -48.95 })) });
+  };
+  const before = database.rowsOf(ORG_B);
+  const answer = await call(prospect, await customerToken(USER_A), { body: { city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Dentista', organizationId: ORG_B } });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  const { campaignId } = answer.body as { campaignId: string };
+  assert.equal(database.tables.prospecting_campaigns.find(({ id }) => id === campaignId)?.organization_id, ORG_A);
+  assert.ok(database.tables.gmn_leads.filter((row) => row.campaign_id === campaignId).every((row) => row.organization_id === ORG_A));
+  assert.deepEqual(database.rowsOf(ORG_B), before);
+  database.externalCalls.length = 0; // só o Serper falso
 });
 
 test('MT-05: conta suspensa não lê nem enfileira nada', async () => {

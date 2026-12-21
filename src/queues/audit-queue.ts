@@ -29,6 +29,16 @@ export function getAuditQueue(): Queue<AuditQueueJob> {
   return auditQueueInstance;
 }
 
+/** Identificador de uma nova publicação do mesmo trabalho (o BullMQ ignora um `jobId` que já existe). */
+export function republishedJobId(auditId: string): string {
+  return `${auditId}-resume-${Date.now()}`;
+}
+
+/** O job é mesmo desta auditoria? O `jobId` nasce do `auditId`: divergência é job adulterado. */
+export function isJobOfAudit(jobId: string | undefined, auditId: string): boolean {
+  return jobId === auditId || (jobId !== undefined && jobId.startsWith(`${auditId}-resume-`) && /^\d+$/.test(jobId.slice(auditId.length + '-resume-'.length)));
+}
+
 export async function ensureRedisReady(): Promise<void> {
   const redis = getRedisConnection();
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -21,7 +21,8 @@ export function installFakeRedis(): { readonly keys: Map<string, string>; readon
   });
   Object.assign(Queue.prototype, {
     add: async (name: string, data: unknown, options?: { jobId?: string }) => {
-      jobs.push({ name, data, jobId: options?.jobId });
+      // como no BullMQ: um `jobId` que já existe não entra de novo
+      if (!options?.jobId || !jobs.some(({ jobId }) => jobId === options.jobId)) jobs.push({ name, data, jobId: options?.jobId });
       return { id: options?.jobId };
     },
   });

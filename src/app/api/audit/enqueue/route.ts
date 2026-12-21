@@ -1,7 +1,7 @@
 import { randomUUID } from 'crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { ensureRedisReady, enqueueGmnAuditJob } from '@/queues/audit-queue';
+import { ensureRedisReady, enqueueGmnAuditJob, republishedJobId } from '@/queues/audit-queue';
 import { decideEnqueue } from '@/lib/audit-liveness';
 import { enqueueLockKey } from '@/lib/audit-coordinator';
 import { getCoordinationStore, readWorkerSignal } from '@/lib/worker-signal';
@@ -106,6 +106,8 @@ export async function POST(request: Request): Promise<NextResponse> {
       const signal = await readWorkerSignal(coordination);
       const decision = decideEnqueue(existing, signal.workerAlive, { force, staleMinutes: staleMinutesFromEnv() });
       if (decision.action === 'REUSE') {
+        // A reivindicação atômica do Worker garante uma execução só, mesmo que o job original ainda exista.
+        if (decision.republish) await enqueueGmnAuditJob(decision.auditId, { jobId: republishedJobId(decision.auditId) });
         await coordination.del(lockKey).catch(() => undefined);
         return NextResponse.json(
           { error: decision.message, code: decision.code, auditId: decision.auditId },
