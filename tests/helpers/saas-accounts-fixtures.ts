@@ -2,7 +2,7 @@ import type { AccountStore, Membership } from '../../src/lib/accounts/store';
 import { createSessionToken, SESSION_COOKIE } from '../../src/lib/auth/session';
 
 /** Duas contas fictícias (A e B), a conta interna e um operador. Nenhum dado real, nenhuma rede. */
-export const SESSION_SECRET = 'segredo-de-sessao-de-teste-0123456789abcdef';
+export const SESSION_SECRET = 'sessao-de-teste-'.repeat(3);
 export const OPERATOR_EMAIL = 'operador@interno.test';
 export const INTERNAL_ORG = '10000000-0000-4000-8000-000000000001';
 export const ORG_A = '10000000-0000-4000-8000-00000000000a';

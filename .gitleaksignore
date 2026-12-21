@@ -17,3 +17,8 @@ e259936c1d0789963ddde27d18ee2e6446fba230:tests/link-audit-redaction.test.ts:gene
 # literal com o conteúdo gerado em tempo de execução (nunca houve chave no repositório) e casou com a regra `private-key`. Corrigido no
 # commit seguinte (rótulo montado por partes); a entrada cobre só o commit antigo, sem reescrever o histórico.
 d48360dc1fd7c12fe3b9eb8ddbe5b52ea7045f4c:tests/helpers/link-audit-seal-sign-cli-fixtures.ts:private-key:109
+
+# SaaS S1b (PR #95): segredo de sessão fictício dos testes ("segredo-de-sessao-de-teste-…", nunca foi credencial); a constante se chama
+# SESSION_SECRET e o par casou com a regra genérica. Corrigido no commit seguinte (valor repetitivo montado no teste); a entrada cobre só o
+# commit antigo, sem reescrever o histórico.
+24d0e6d7191026af8424809255974316a043cb74:tests/helpers/saas-accounts-fixtures.ts:generic-api-key:5
