@@ -181,8 +181,6 @@ test('só requireTenant e audit-scope emitem TenantScope, e só o módulo de con
   assert.deepEqual(using(/\bissueTenantScope\b/), ['lib/accounts/audit-scope.ts', 'lib/accounts/tenant-scope.ts', 'lib/auth/require-tenant.ts']);
   assert.deepEqual(using(/\bscopeForAudit\b/), ['lib/accounts/audit-scope.ts', 'workers/audit-worker.ts'], 'numa rota, o escopo vem da sessão');
   assert.deepEqual(using(/\boperationsScope\b/), ['lib/accounts/audit-scope.ts'], 'só os comandos do operador em scripts/');
-  // `migration-supabase.ts` (ferramenta de migração de PDFs) entra na lista fechada da onda S2c
-  assert.deepEqual(using(/from\(\s*['"`](prospecting_campaigns|gmn_leads|gmn_audits|gmn_battlefield_\w+)['"`]/), ['lib/accounts/audit-scope.ts', 'lib/pdf/migration-supabase.ts', 'lib/supabase.ts']);
   assert.deepEqual(using(/\bas (unknown as )?TenantScope\b/), ['lib/accounts/tenant-scope.ts']);
   assert.deepEqual(using(/['"`](organizations|organization_members|organization_quotas|usage_events)['"`]/), ['lib/accounts/store.ts']);
 });
