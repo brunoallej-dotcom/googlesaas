@@ -15,7 +15,8 @@
 --
 -- SEM valor padrão no fim, de propósito: gravar sem dizer a conta é erro, nunca vai parar na conta interna em silêncio. Consequência:
 -- O CÓDIGO ANTERIOR À S2 NÃO GRAVA MAIS NADA DEPOIS DESTA MIGRAÇÃO. Pare o web e o Worker antes, aplique e suba a versão nova.
--- Por garantia ela aborta se houver auditoria em andamento (as chamadas pagas dela se perderiam).
+-- Por garantia ela aborta se uma auditoria em andamento deu sinal na última hora (as chamadas pagas dela se perderiam). É só uma rede de
+-- segurança: com tentativas ou concorrência fora do padrão a coleta pode passar de 1 hora calada. Quem garante é o Worker parado.
 --
 -- Atômica (BEGIN … COMMIT), com pré e pós-validação: qualquer divergência desfaz tudo. Reaplicar aborta sem alterar nada.
 -- Teste num PostgreSQL do Supabase descartável: supabase/proposed/local-test/saas-run.sh. Reversão: 006_saas_tenant_data.rollback.sql.
@@ -63,7 +64,8 @@ begin
       raise exception 'SAAS-006 abortada: public.% está sem o RLS negar-tudo; aplique antes a 003; nada foi alterado.', t;
     end if;
     foreach r in array array['anon', 'authenticated'] loop
-      foreach p in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] loop
+      foreach p in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN'] loop
+        continue when p = 'MAINTAIN' and pg_catalog.current_setting('server_version_num')::int < 170000; -- só existe a partir do 17
         if pg_catalog.has_table_privilege(r, pg_catalog.format('public.%I', t), p) then
           raise exception 'SAAS-006 abortada: % tem % em public.%; aplique antes a 003; nada foi alterado.', r, p, t;
         end if;
