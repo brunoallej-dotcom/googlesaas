@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Teste LOCAL da proposta 005_saas_accounts.sql (contas do SaaS, onda S1a) num PostgreSQL DESCARTÁVEL.
+# Teste LOCAL das propostas 005_saas_accounts.sql (contas, onda S1a) e 006_saas_tenant_data.sql (dono de cada linha, onda S2a) do
+# SaaS, num PostgreSQL DESCARTÁVEL.
 #
 # Mesmo molde do guard-run.sh: imagem do Postgres do Supabase JÁ PRESENTE (`--pull never`), contêiner com `--network none` e
 # `--rm`. As migrações rodam como `postgres` (sem superusuário, como no editor SQL do Supabase); as conferências, como
 # `supabase_admin` com `SET ROLE` para cada papel. Aplica antes as migrações atuais (001 e 002) com linhas de exemplo e roda a
-# 005 e a reversão nos dois estados possíveis do banco: sem a 003 (privilégios padrão abertos) e com a 003.
+# 005 e a reversão nos dois estados possíveis do banco: sem a 003 (privilégios padrão abertos) e com a 003. A 006 exige as duas.
 #
 # Uso:  bash supabase/proposed/local-test/saas-run.sh [<imagem>]     (padrão: a do guard-run.sh, fixada por digest)
-# Saída: "OK …" por verificação e "TODOS OS N TESTES LOCAIS DA 005 APROVADOS"; qualquer falha ⇒ código ≠ 0.
+# Saída: "OK …" por verificação e "TODOS OS N TESTES LOCAIS DA 005 E DA 006 APROVADOS"; qualquer falha ⇒ código ≠ 0.
 # Não faz parte do `npm test` (precisa de Docker). Não lê arquivo de ambiente e não usa senha real.
 set -euo pipefail
 
@@ -18,6 +19,8 @@ PROPOSED="$HERE/.."
 APPLIED="$HERE/../../migrations"
 MIGRATION="$PROPOSED/005_saas_accounts.sql"
 ROLLBACK="$PROPOSED/005_saas_accounts.rollback.sql"
+TENANT="$PROPOSED/006_saas_tenant_data.sql"
+TENANT_ROLLBACK="$PROPOSED/006_saas_tenant_data.rollback.sql"
 NAME="gmn-saas-localtest-$$-$RANDOM"
 COUNT=0
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true' EXIT
@@ -64,7 +67,7 @@ all_violate() {
 # retrato do que a 005 pode tocar: relações, colunas, restrições, funções, gatilhos, políticas, ACL e privilégios padrão
 snapshot() {
   admin -c "select string_agg(c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity || ':' || c.relowner::regrole || ':' || coalesce(obj_description(c.oid, 'pg_class'), '-') || ':' || coalesce(c.relacl::text, '-'), ',' order by c.relname) from pg_class c where c.relnamespace = 'public'::regnamespace" \
-        -c "select string_agg(c.relname || '.' || a.attname || ':' || a.atttypid::regtype || ':' || a.attnotnull || ':' || coalesce(a.attacl::text, '-'), ',' order by c.relname, a.attnum) from pg_attribute a join pg_class c on c.oid = a.attrelid where c.relnamespace = 'public'::regnamespace and a.attnum > 0" \
+        -c "select string_agg(c.relname || '.' || a.attname || ':' || a.atttypid::regtype || ':' || a.attnotnull || ':' || coalesce(a.attacl::text, '-'), ',' order by c.relname, a.attnum) from pg_attribute a join pg_class c on c.oid = a.attrelid where c.relnamespace = 'public'::regnamespace and a.attnum > 0 and not a.attisdropped" \
         -c "select string_agg(conrelid::regclass || ':' || conname || ':' || pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname) from pg_constraint where connamespace = 'public'::regnamespace" \
         -c "select string_agg(p.oid::regprocedure || ':' || p.proowner::regrole || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-'), ',' order by p.oid::regprocedure::text) from pg_proc p where p.pronamespace = 'public'::regnamespace" \
         -c "select string_agg(tgrelid::regclass || ':' || tgname, ',' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal" \
@@ -72,8 +75,13 @@ snapshot() {
         -c "select string_agg(polrelid::regclass || ':' || polname || ':' || polpermissive || ':' || polroles::text || ':' || coalesce(pg_get_expr(polqual, polrelid), '-'), ',' order by polrelid::regclass::text) from pg_policy" \
         -c "select string_agg(defaclrole::regrole || ':' || defaclnamespace || ':' || defaclobjtype::text || ':' || defaclacl::text, ',' order by defaclrole, defaclnamespace, defaclobjtype) from pg_default_acl"
 }
+# conteúdo das 5 tabelas (inclusive updated_at), sem as colunas que a 006 acrescenta
 contents() {
-  admin -c "select (select md5(coalesce(string_agg(x::text, '|' order by id), '')) from prospecting_campaigns x) || (select md5(coalesce(string_agg(x::text, '|' order by id), '')) from gmn_leads x) || (select md5(coalesce(string_agg(x::text, '|' order by id), '')) from gmn_audits x) || (select md5(coalesce(string_agg(x::text, '|' order by id), '')) from gmn_battlefield_rounds x) || (select md5(coalesce(string_agg(x::text, '|' order by id), '')) from gmn_battlefield_points x)"
+  local t sql=""
+  for t in prospecting_campaigns gmn_leads gmn_audits gmn_battlefield_rounds gmn_battlefield_points; do
+    sql+="${sql:+ || }(select count(*) || md5(coalesce(string_agg((to_jsonb(x) - 'organization_id' - 'field_provenance')::text, '|' order by id), '')) from public.$t x)"
+  done
+  admin -c "select $sql"
 }
 
 # a imagem reinicia o servidor e ainda aplica concessões depois de aceitar conexões: só segue com o catálogo ESTÁVEL
@@ -129,6 +137,13 @@ round_trip() {
 }
 eq "sem a 003, anon herda privilégio em tabela nova" "t" "$(psql_as postgres -c 'create table public.sonda (id int)' -c "select has_table_privilege('anon', 'public.sonda', 'SELECT')" -c 'drop table public.sonda')"
 round_trip "sem a 003"
+refused "006 sem a 005" 'aplique antes a 005' apply "$TENANT"
+apply "$MIGRATION"
+BEFORE="$(snapshot)"
+refused "006 sem a 003" 'aplique antes a 003' apply "$TENANT"
+eq "006 recusada não muda nada" "$BEFORE" "$(snapshot)"
+apply "$ROLLBACK"
+ok "006: recusada sem a 005 e sem a 003 (a chave pública leria dados de cliente)"
 admin -c "create schema if not exists storage" -c "create table if not exists storage.buckets (id text primary key, name text)" \
       -c "insert into storage.buckets (id, name) values ('gmn-audit-pdfs-private', 'gmn-audit-pdfs-private')" -c "grant usage on schema storage to postgres" -c "grant select on storage.buckets to postgres"
 apply "$PROPOSED/003_rls_hardening.sql" 2>/dev/null
@@ -145,11 +160,11 @@ psql_as postgres -c "drop table public.usage_events"
 ok "tabela homônima de outra origem ou estado parcial ⇒ a 005 e a reversão abortam sem tocar em nada"
 
 # falha no meio desfaz tudo: um privilégio que a migração não prevê faz a pós-validação abortar
-BEFORE="$(snapshot)"
+WITHOUT_ACCOUNTS="$(snapshot)"
 admin -c "grant pg_read_all_data to anon"
 refused "privilégio vazado por papel predefinido" 'anon tem SELECT' apply "$MIGRATION"
 admin -c "revoke pg_read_all_data from anon"
-eq "pós-validação desfaz tudo" "$BEFORE" "$(snapshot)"
+eq "pós-validação desfaz tudo" "$WITHOUT_ACCOUNTS" "$(snapshot)"
 ok "pós-validação: privilégio vazado por outro caminho ⇒ aborta e desfaz tudo"
 
 apply "$MIGRATION"
@@ -280,20 +295,91 @@ admin -c "delete from auth.users where id = '$UB'"
 eq "apagar o usuário no Auth remove o membro" "0" "$(admin -c "select count(*) from public.organization_members where user_id = '$UB'")"
 ok "apagar o usuário no Supabase Auth tira o acesso na hora"
 
-# ---------------------------------------------------------------- 5. reversão com dados
+# ---------------------------------------------------------------- 5. migração 006: dono de cada linha
+owners() { admin -c "select string_agg(n::text, '|' order by o) from (select 1 o, count(*) n from prospecting_campaigns x join organizations g on g.id = x.organization_id where g.kind = 'INTERNAL' union all select 2, count(*) from gmn_leads x join organizations g on g.id = x.organization_id where g.kind = 'INTERNAL' union all select 3, count(*) from gmn_audits x join organizations g on g.id = x.organization_id where g.kind = 'INTERNAL' union all select 4, count(*) from gmn_battlefield_rounds x join organizations g on g.id = x.organization_id where g.kind = 'INTERNAL' union all select 5, count(*) from gmn_battlefield_points x join organizations g on g.id = x.organization_id where g.kind = 'INTERNAL') c"; }
+WITH_ACCOUNTS="$(snapshot)"
+refused "006 com auditoria em andamento" '1 auditoria\(s\) em andamento' apply "$TENANT"
+eq "006 recusada não muda nada" "$WITH_ACCOUNTS" "$(snapshot)"
+# histórico de verdade: concluído e com data antiga (sem os gatilhos, para fixar o updated_at)
+admin -c "set session_replication_role = replica" -c "update gmn_audits set status = 'COMPLETED', updated_at = '2026-10-01'" -c "update gmn_leads set updated_at = '2026-10-01'"
+DATA="$(contents)"
+apply "$TENANT"
+eq "todo o histórico é da conta interna" "1|1|1|1|1" "$(owners)"
+eq "conteúdo e updated_at idênticos depois da 006" "$DATA" "$(contents)"
+WITH_TENANT="$(snapshot)"
+refused "reaplicar a 006" 'já tem coluna da 006' apply "$TENANT"
+psql_as postgres -c "comment on column public.gmn_leads.organization_id is null"
+refused "reversão da 006 com estado parcial" 'só 4 das 5 tabelas' apply "$TENANT_ROLLBACK"
+psql_as postgres -c "comment on column public.gmn_leads.organization_id is 'gmn:006_saas_tenant_data'"
+apply "$TENANT_ROLLBACK"
+eq "catálogo depois da reversão da 006" "$WITH_ACCOUNTS" "$(snapshot)"
+eq "histórico intacto depois da reversão da 006" "$DATA" "$(contents)"
+apply "$TENANT_ROLLBACK" 2>/dev/null
+eq "reversão da 006 repetida não muda nada" "$WITH_ACCOUNTS" "$(snapshot)"
+apply "$TENANT"
+eq "006 de novo, mesmo resultado" "$WITH_TENANT" "$(snapshot)"
+ok "MT-14 (006): histórico na conta interna, nenhuma linha perdida nem data alterada; reaplicar é recusado e a reversão devolve o catálogo idêntico"
+
+ID='00000000-0000-4000-8000-0000000000'
+# cadeia completa de uma conta, gravada como o app grava: campanha <p>1, lead <p>2, auditoria <p>3, rodada <p>4
+chain() {
+  as_role service_role "
+    insert into public.prospecting_campaigns (id, organization_id, city, niche_keyword, center_lat, center_lng) values ('$ID${2}1', '$1', 'Cidade', 'nicho', 0, 0);
+    insert into public.gmn_leads (id, organization_id, campaign_id, place_id, business_name, primary_category, frontier_rank, frontier_page, whatsapp_status, website_status, latitude, longitude, field_provenance)
+      values ('$ID${2}2', '$1', '$ID${2}1', 'place-igual', 'Empresa', 'categoria', 12, 1, 'MISSING', 'MISSING', 0, 0, '{\"rating\": \"COLLECTED\"}');
+    insert into public.gmn_audits (id, organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('$ID${2}3', '$1', '$ID${2}2', 'place-igual', 'nicho', 0, 0);
+    insert into public.gmn_battlefield_rounds (id, organization_id, audit_id, lead_id, place_id, keyword_pure, center_lat, center_lng) values ('$ID${2}4', '$1', '$ID${2}3', '$ID${2}2', 'place-igual', 'nicho', 0, 0);
+    insert into public.gmn_battlefield_points (organization_id, round_id, point_index, row_index, col_index, latitude, longitude, distance_from_center_meters, read_status, visual_tier)
+      values ('$1', '$ID${2}4', 0, 0, 0, 0, 0, 0, 'VALID', 'GREEN_TOP3')"
+}
+chain "$A" e
+chain "$B" f
+# segunda auditoria da conta A, ainda sem rodada
+as_role service_role "insert into public.gmn_audits (id, organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('${ID}e5', '$A', '${ID}e2', 'place-igual', 'nicho', 0, 0)"
+refused "gravar sem dizer a conta" 'null value in column "organization_id"' as_role service_role "insert into public.prospecting_campaigns (city, niche_keyword, center_lat, center_lng) values ('Cidade', 'nicho', 0, 0)"
+all_violate 9 <<SQL
+prospecting_campaigns_organization_fkey|insert into public.prospecting_campaigns (organization_id, city, niche_keyword, center_lat, center_lng) values ('${ID}d9', 'Cidade', 'nicho', 0, 0)
+gmn_leads_organization_campaign_fkey|insert into public.gmn_leads (organization_id, campaign_id, place_id, business_name, primary_category, frontier_rank, frontier_page, whatsapp_status, website_status, latitude, longitude) values ('$B', '${ID}e1', 'p', 'E', 'c', 12, 1, 'MISSING', 'MISSING', 0, 0)
+gmn_audits_organization_lead_fkey|insert into public.gmn_audits (organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('$B', '${ID}e2', 'p', 'n', 0, 0)
+gmn_battlefield_rounds_organization_audit_fkey|insert into public.gmn_battlefield_rounds (organization_id, audit_id, lead_id, place_id, keyword_pure, center_lat, center_lng) values ('$B', '${ID}e5', '${ID}f2', 'p', 'n', 0, 0)
+gmn_battlefield_rounds_organization_lead_fkey|update public.gmn_battlefield_rounds set lead_id = '${ID}e2' where id = '${ID}f4'
+gmn_battlefield_rounds_organization_previous_fkey|update public.gmn_battlefield_rounds set previous_round_id = '${ID}e4' where id = '${ID}f4'
+gmn_battlefield_points_organization_round_fkey|insert into public.gmn_battlefield_points (organization_id, round_id, point_index, row_index, col_index, latitude, longitude, distance_from_center_meters, read_status, visual_tier) values ('$B', '${ID}e4', 1, 0, 1, 0, 0, 0, 'VALID', 'GREEN_TOP3')
+gmn_audits_organization_lead_fkey|update public.gmn_audits set organization_id = '$B' where id = '${ID}e5'
+gmn_leads_field_provenance_valid|update public.gmn_leads set field_provenance = '[]' where id = '${ID}e2'
+SQL
+ok "MT-19: o banco recusa ligação entre contas em toda a cadeia, inclusive a rodada anterior, a troca de dono e a gravação sem conta"
+
+as_role service_role "insert into public.gmn_battlefield_rounds (id, organization_id, audit_id, lead_id, place_id, keyword_pure, center_lat, center_lng, previous_round_id) values ('${ID}e6', '$A', '${ID}e5', '${ID}e2', 'place-igual', 'nicho', 0, 0, '${ID}e4')"
+as_role service_role "delete from public.gmn_audits where id = '${ID}e3'"
+eq "apagar a auditoria antiga só solta a rodada anterior" "$A|solta" "$(admin -c "select organization_id || '|' || coalesce(previous_round_id::text, 'solta') from public.gmn_battlefield_rounds where id = '${ID}e6'")"
+eq "a conta B não foi afetada" "1" "$(admin -c "select count(*) from public.gmn_battlefield_points where organization_id = '$B'")"
+ok "apagar uma auditoria leva a rodada e os pontos dela, solta a rodada seguinte e não toca em outra conta"
+
+# a confirmação documentada: na mesma transação; a última linha mostra o que sobrou dela na MESMA conexão, dê certo ou não
+confirmed() { { echo "begin; set local gmn.saas_rollback_confirm = '$1';"; cat "$2"; echo "commit; select 'restou: [' || coalesce(current_setting('gmn.saas_rollback_confirm', true), '') || ']';"; } | psql_as postgres -v ON_ERROR_STOP=0 -f - 2>&1; }
+WITH_CUSTOMERS="$(contents)"
+OUT="$(confirmed APAGAR-PROCEDENCIA-DOS-LEADS "$TENANT_ROLLBACK")"
+echo "$OUT" | grep -q 'linha(s) de cliente' || fail "reversão da 006 com dados de cliente: $OUT"
+eq "dados de cliente intactos depois da recusa" "$WITH_CUSTOMERS" "$(contents)"
+as_role service_role "delete from public.prospecting_campaigns where organization_id in ('$A', '$B')"
+admin -c "set session_replication_role = replica" -c "update gmn_leads set field_provenance = '{\"rating\": \"UNKNOWN\"}'"
+refused "reversão da 006 com procedência gravada" 'exige a confirmação do responsável' apply "$TENANT_ROLLBACK"
+OUT="$(confirmed APAGAR-CONTAS-DO-SAAS "$ROLLBACK")"
+echo "$OUT" | grep -q 'other objects depend on it' || fail "reversão da 005 com a 006 aplicada: $OUT"
+eq "a confirmação morre com a reversão recusada" "restou: []" "$(echo "$OUT" | tail -1)"
+eq "nada apagado com a 006 aplicada" "4|2" "$(admin -c "select (select count(*) from public.organizations) || '|' || (select count(*) from public.usage_events)")"
+eq "a confirmação morre com a reversão concluída" "restou: []" "$(confirmed APAGAR-PROCEDENCIA-DOS-LEADS "$TENANT_ROLLBACK")"
+eq "catálogo depois da reversão confirmada da 006" "$WITH_ACCOUNTS" "$(snapshot)"
+eq "histórico intacto depois da reversão confirmada da 006" "$DATA" "$(contents)"
+ok "reversão da 006: impossível com dado de cliente, com confirmação se houver procedência; a 005 não sai antes dela"
+
+# ---------------------------------------------------------------- 6. reversão da 005 com dados
 refused "reversão com dados sem confirmação" 'exige a confirmação do responsável' apply "$ROLLBACK"
 eq "contas intactas depois da recusa" "4" "$(admin -c 'select count(*) from public.organizations')"
-psql_as postgres -c "create table public.dependente (organization_id uuid references public.organizations (id))"
-# a confirmação documentada: na mesma transação; a última linha mostra o que sobrou dela na MESMA conexão, dê certo ou não
-confirmed() { { echo "begin; set local gmn.saas_rollback_confirm = 'APAGAR-CONTAS-DO-SAAS';"; cat "$ROLLBACK"; echo "commit; select 'restou: [' || coalesce(current_setting('gmn.saas_rollback_confirm', true), '') || ']';"; } | psql_as postgres -v ON_ERROR_STOP=0 -f - 2>&1; }
-OUT="$(confirmed)"
-echo "$OUT" | grep -q 'other objects depend on it' || fail "reversão com a 006 aplicada (dependência): $OUT"
-eq "a confirmação morre com a reversão recusada" "restou: []" "$(echo "$OUT" | tail -1)"
-eq "nada apagado com dependência" "4|2" "$(admin -c "select (select count(*) from public.organizations) || '|' || (select count(*) from public.usage_events)")"
-psql_as postgres -c "drop table public.dependente"
-eq "a confirmação morre com a reversão concluída" "restou: []" "$(confirmed)"
-eq "catálogo depois da reversão confirmada" "$BEFORE" "$(snapshot)"
+eq "a confirmação morre com a reversão concluída" "restou: []" "$(confirmed APAGAR-CONTAS-DO-SAAS "$ROLLBACK")"
+eq "catálogo depois da reversão confirmada" "$WITHOUT_ACCOUNTS" "$(snapshot)"
 eq "histórico intacto no fim" "$DATA" "$(contents)"
-ok "reversão com dados: recusada sem confirmação e com dependentes; confirmada, devolve o catálogo idêntico e preserva o histórico"
+ok "reversão da 005 com dados: recusada sem confirmação; confirmada, devolve o catálogo idêntico e preserva o histórico"
 
-echo "TODOS OS $COUNT TESTES LOCAIS DA 005 APROVADOS"
+echo "TODOS OS $COUNT TESTES LOCAIS DA 005 E DA 006 APROVADOS"
