@@ -157,7 +157,8 @@ guardado no navegador ao sair, e uma resposta que chega depois de uma troca de c
 - **Reserva atômica:** a função SQL `reserve_usage(org, kind, units, idempotency_key)` trava a linha da cota, soma o consumo do mês e só
   insere se couber. Sem espaço → `429 QUOTA_EXCEEDED` e **nenhuma chamada paga**. Repetir a mesma `idempotency_key` não reserva de novo.
 - **Início da auditoria numa só transação:** `start_audit` insere a linha da auditoria (com `organization_id`, `id` gerado no servidor) e
-  reserva `1 AUDIT` e `49 PROVIDER_CALL` (base do Campo de Batalha), com chave `audit:<auditId>`. A publicação do job usa **`jobId = auditId`**
+  reserva `1 AUDIT` e `49 PROVIDER_CALL` (base do Campo de Batalha), com uma chave por lançamento
+  (`audit:<auditId>:AUDIT` e `audit:<auditId>:PROVIDER_CALL`: a `idempotency_key` é única por linha; o estorno tem chave própria). A publicação do job usa **`jobId = auditId`**
   (publicar duas vezes é inofensivo). Uma varredura periódica republica as auditorias "reservadas e não publicadas" ou, passado um prazo, as
   estorna, uma única vez por referência.
 - **Chamadas extras:** toda chamada além da base (nova tentativa de ponto, página a mais, `/reviews`) **reserva 1 `PROVIDER_CALL` antes de

@@ -1,0 +1,61 @@
+name: saas-migration
+
+# Migração proposta das contas do SaaS (supabase/proposed/005_saas_accounts.sql) e a reversão dela, executadas de verdade num
+# PostgreSQL do Supabase descartável (supabase/proposed/local-test/saas-run.sh), sobre o esquema atual (001 e 002), com e sem a 003.
+# Workflow próprio, fora do ci.yml (não mexe nos checks obrigatórios). Sem secrets; o contêiner do banco roda com --network none.
+# A saída deste job no SHA exato da 005 é evidência obrigatória antes de o responsável autorizar a aplicação (spec do SaaS §10).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/proposed/003*'
+      - 'supabase/proposed/005*'
+      - 'supabase/proposed/local-test/saas-run.sh'
+      - '.github/workflows/saas-migration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/proposed/003*'
+      - 'supabase/proposed/005*'
+      - 'supabase/proposed/local-test/saas-run.sh'
+      - '.github/workflows/saas-migration.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  saas-migration:
+    name: saas migration (Postgres do Supabase descartável)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # public.ecr.aws/supabase/postgres:17.11.0.018, o mesmo digest do guard-migration.yml
+      SAAS_PG_IMAGE: public.ecr.aws/supabase/postgres@sha256:7c31363a3f7434ff14945f1b8a4880e6eca8b362e197e88b87c476c77aa3cf8c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Pull the Postgres image by digest
+        run: docker pull "$SAAS_PG_IMAGE"
+      - name: Migration 005 and rollback (container without network)
+        run: |
+          set -o pipefail
+          bash supabase/proposed/local-test/saas-run.sh "$SAAS_PG_IMAGE" 2>&1 | tee "$RUNNER_TEMP/saas-run.log"
+      - name: Evidence (exact files tested)
+        if: always()
+        run: |
+          {
+            echo "### saas-migration"
+            echo
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- imagem: \`$SAAS_PG_IMAGE\`"
+            echo '```'
+            sha256sum supabase/migrations/*.sql supabase/proposed/003_rls_hardening.sql supabase/proposed/005_*.sql supabase/proposed/local-test/saas-run.sh
+            echo '```'
+            echo "- resultado: $(grep -E '^(TODOS OS|FALHOU)' "$RUNNER_TEMP/saas-run.log" 2>/dev/null | tail -1 || echo 'sem saída')"
+          } >> "$GITHUB_STEP_SUMMARY"
