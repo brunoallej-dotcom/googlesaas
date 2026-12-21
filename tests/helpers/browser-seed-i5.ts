@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeFull } from './link-audit-evidence-fixtures';
 import { sealAuditsForBrowserSeed } from './link-audit-evidence-provenance-fixtures';
-import { createSessionToken, SESSION_COOKIE } from '../../src/lib/auth/session';
+import { SESSION_COOKIE } from '../../src/lib/auth/session';
+import { operatorToken } from './session-tokens';
 import { createOriginAuthenticator } from '../../src/lib/link-audit-origin';
 import { browserSeedServices } from './browser-seed-ledger';
 
@@ -24,8 +25,8 @@ import { browserSeedServices } from './browser-seed-ledger';
   if (originKey.length < 40) throw new Error('GMN_LINK_AUDIT_ORIGIN_KEY ausente');
   const enrolled = await browserSeedServices(root, createOriginAuthenticator(originKey)).decisions().ledgerAction({ email }, auditId, { action: 'ENROLL' }, () => new Date().toISOString());
   if (!enrolled.ok) throw new Error(`semente: inscrição ${enrolled.code}`);
-  const token = await createSessionToken(email, secret);
-  const intruso = await createSessionToken('intruso@x.com', secret);
+  const token = await operatorToken(email, secret);
+  const intruso = await operatorToken('intruso@x.com', secret);
   process.stdout.write(`IDS ${JSON.stringify({ main: auditId })}\nCOOKIE ${SESSION_COOKIE}=${token}\nINTRUSO ${SESSION_COOKIE}=${intruso}\n`);
 })().catch((error) => {
   process.stderr.write(String(error));

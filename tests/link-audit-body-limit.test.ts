@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_BODY_BYTES, readJsonBody } from '../src/app/api/link-audit/body';
 import { POST as parseRoute } from '../src/app/api/link-audit/parse/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 
 /* Corpos FICTÍCIOS. Prova de que o limite é aplicado ENQUANTO se lê, não depois de carregar tudo. */
 const env = process.env as Record<string, string | undefined>;
@@ -108,7 +109,7 @@ test('corpo vazio, ausente, JSON inválido, tipo errado e fluxo quebrado têm re
 test('a rota recusa o corpo gigante com 413 sem processar nada e sem ler tudo', async () => {
   env.SUPABASE_SERVICE_ROLE_KEY = SECRET;
   env.GMN_OPERATOR_EMAILS = 'ana@empresa.com';
-  const cookie = `${SESSION_COOKIE}=${await createSessionToken('ana@empresa.com', SECRET)}`;
+  const cookie = `${SESSION_COOKIE}=${await operatorToken('ana@empresa.com', SECRET)}`;
   const { stream, state } = probe(5000, 1024);
   const response = await parseRoute(request(stream, { cookie }));
   assert.equal(response.status, 413);

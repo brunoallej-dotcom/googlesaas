@@ -13,7 +13,8 @@ import { httpApi } from '../src/components/link-audit/audit-page/api';
 import * as flow from '../src/components/link-audit/audit-page/controller';
 import { initialPageState, pageReducer } from '../src/components/link-audit/audit-page/state';
 import { deriveRegistry } from '../src/components/link-audit/audit-page/status';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { registerCleanup, tmpDir, rec, must, clock } from './helpers/link-audit-decisions-fixtures';
 import { TEST_ORIGIN_KEY } from './helpers/link-audit-origin-fixtures';
 
@@ -47,7 +48,7 @@ async function setup() {
   env.GMN_LINK_AUDIT_RESULTS_ANCHOR_DIR = anchors;
   applyLedgerEnv(env, w);
   const email = operators[seq++ % operators.length] as string;
-  const cookie = `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+  const cookie = `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
   return { w, email, cookie };
 }
 

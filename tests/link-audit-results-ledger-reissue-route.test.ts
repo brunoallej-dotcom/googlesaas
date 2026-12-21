@@ -7,7 +7,8 @@ import { POST as finalizeRoute } from '../src/app/api/link-audit/scoring/[auditI
 import * as resultsModule from '../src/app/api/link-audit/scoring/[auditId]/results/route';
 import { GET as listRoute, POST as resultsActionRoute } from '../src/app/api/link-audit/scoring/[auditId]/results/route';
 import { GET as previewRoute } from '../src/app/api/link-audit/scoring/[auditId]/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { middleware } from '../src/middleware';
 import { hashTree, registerCleanup, tmpDir } from './helpers/link-audit-decisions-fixtures';
 import { proveEvidenceForRoutes } from './helpers/link-audit-evidence-provenance-fixtures';
@@ -26,7 +27,7 @@ const SECRET = 'service-role-key-de-teste-0123456789';
 const env = process.env as Record<string, string | undefined>;
 const AUTHOR = 'autora@empresa.com';
 const OPERATORS = ['bia@empresa.com', 'carla@empresa.com', 'davi@empresa.com', 'elis@empresa.com'];
-const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 const ctx = (auditId: string) => ({ params: Promise.resolve({ auditId }) });
 const base = (auditId: string): string => `/api/link-audit/scoring/${auditId}`;
 const REMEDY = /Qualquer operador pode reemiti-lo pela ação 'Reemitir recibo do resultado'/;

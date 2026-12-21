@@ -6,7 +6,8 @@ import { POST as finalizeRoute } from '../src/app/api/link-audit/scoring/[auditI
 import { GET as listRoute } from '../src/app/api/link-audit/scoring/[auditId]/results/route';
 import { GET as detailRoute } from '../src/app/api/link-audit/scoring/[auditId]/results/[seq]/route';
 import { GET as previewRoute } from '../src/app/api/link-audit/scoring/[auditId]/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { sealSha256 } from '../src/lib/link-audit-evidence/provenance';
 import { hashTree, registerCleanup, tmpDir } from './helpers/link-audit-decisions-fixtures';
 import { proveEvidenceForRoutes, sealAuditV2ForTests } from './helpers/link-audit-evidence-provenance-fixtures';
@@ -25,7 +26,7 @@ const SESSAO_SENTINELA = 'service-role-key-de-teste-0123456789';
 const env = process.env as Record<string, string | undefined>;
 let operatorSeq = 0;
 const nextOperator = (): string => `rr${operatorSeq++}@empresa.com`;
-const cookie = async (): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(nextOperator(), SESSAO_SENTINELA)}`;
+const cookie = async (): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(nextOperator(), SESSAO_SENTINELA)}`;
 const PROVENANCE_FIELDS = /headSeq|headSealSha256|keyIds|evidenceProvenance|revokedKeyIds/;
 
 function req(url: string, init: { method?: string; cookie: string; body?: unknown }): Request {

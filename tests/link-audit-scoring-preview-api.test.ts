@@ -8,7 +8,8 @@ import test from 'node:test';
 import { NextRequest } from 'next/server';
 import * as routeModule from '../src/app/api/link-audit/scoring/[auditId]/route';
 import { GET as previewRoute } from '../src/app/api/link-audit/scoring/[auditId]/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { middleware } from '../src/middleware';
 import { anchorPath, hashTree, must, quarantineDirOf, rec, registerCleanup, type World } from './helpers/link-audit-decisions-fixtures';
 import { clock } from './helpers/link-audit-decisions-fixtures';
@@ -26,7 +27,7 @@ const env = process.env as Record<string, string | undefined>;
 let operatorSeq = 0;
 const operatorList = (): string => ['ana@empresa.com', ...Array.from({ length: 400 }, (_, i) => `pv${i}@empresa.com`)].join(',');
 const nextOperator = (): string => `pv${operatorSeq++}@empresa.com`;
-const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 
 /** Pastas da TESTEMUNHA (resultados e recibos dos resultados): obrigatórias; sem elas o histórico é NÃO RESOLVIDO (falha fechada). */
 let witnessDirs = resultsEnv();

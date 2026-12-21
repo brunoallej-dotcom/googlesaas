@@ -5,7 +5,8 @@ import test from 'node:test';
 import * as ledgerRouteModule from '../src/app/api/link-audit/decisions/[auditId]/ledger/route';
 import { GET as listRoute, POST as createRoute } from '../src/app/api/link-audit/decisions/[auditId]/route';
 import { POST as ledgerRoute } from '../src/app/api/link-audit/decisions/[auditId]/ledger/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { middleware } from '../src/middleware';
 import { hashTree, rec, registerCleanup } from './helpers/link-audit-decisions-fixtures';
 import { applyLedgerEnv, ledgerEvents, LEDGER_KEY_A, routeWorld, type LedgerWorld } from './helpers/link-audit-ledger-fixtures';
@@ -20,7 +21,7 @@ registerCleanup();
 const SECRET = 'service-role-key-de-teste-0123456789';
 const env = process.env as Record<string, string | undefined>;
 let operatorSeq = 0;
-const operator = async (): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(`ledger${operatorSeq++}@empresa.com`, SECRET)}`;
+const operator = async (): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(`ledger${operatorSeq++}@empresa.com`, SECRET)}`;
 
 /** `ledgerKey: null` = variável da chave AUSENTE (`undefined` acionaria o valor padrão). */
 function setEnv(w: LedgerWorld, results = resultsEnv(), ledgerKey: string | null = LEDGER_KEY_A, withLedger = true): void {
@@ -57,7 +58,7 @@ test('sem sessão ou sem permissão: 401/403 e nada muda; origem cruzada ⇒ 403
   setEnv(w);
   const before = hashTree(w.ledgerDir);
   assert.equal((await ledgerPost(w.auditId, { action: 'ENROLL' }, null)).status, 401);
-  const bad = `${SESSION_COOKIE}=${await createSessionToken('intruso@fora.com', SECRET)}`;
+  const bad = `${SESSION_COOKIE}=${await operatorToken('intruso@fora.com', SECRET)}`;
   assert.equal((await ledgerPost(w.auditId, { action: 'ENROLL' }, bad)).status, 403);
   const ana = await operator();
   for (const headers of [{ origin: 'https://evil.example' }, { 'sec-fetch-site': 'cross-site' }] as Array<Record<string, string>>) {

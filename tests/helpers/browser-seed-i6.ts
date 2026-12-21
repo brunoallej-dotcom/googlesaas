@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { browserSeedServices } from './browser-seed-ledger';
-import { createSessionToken, SESSION_COOKIE } from '../../src/lib/auth/session';
+import { SESSION_COOKIE } from '../../src/lib/auth/session';
+import { operatorToken } from './session-tokens';
 import { createOriginAuthenticator } from '../../src/lib/link-audit-origin';
 import { seal, serialize } from '../../src/lib/link-audit-storage';
 import { nodeFsOps } from '../../src/lib/link-audit/snapshot-store';
@@ -119,7 +120,7 @@ import { bodyOf, buildEvaluation, FakeEvaluator, makeService } from './link-audi
   fs.chmodSync(capture, 0o644);
   fs.writeFileSync(capture, fs.readFileSync(capture, 'utf8').replace('Padaria', 'Padarya'));
 
-  const cookie = async (who: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(who, secret)}`;
+  const cookie = async (who: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(who, secret)}`;
   process.stdout.write(`IDS ${JSON.stringify(IDS)}\nCOOKIE ${await cookie(email)}\nINTRUSO ${await cookie('intruso@x.com')}\nOUTRO ${await cookie('bia@empresa.com')}\n`);
 })().catch((error) => {
   process.stderr.write(String(error?.stack ?? error));
