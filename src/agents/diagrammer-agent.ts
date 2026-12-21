@@ -73,7 +73,7 @@ export class DiagrammerAgent {
     const pdfFileName = buildPdfFileName(lead.businessName, auditId);
     const persisted = await persistReportPdf(
       // `GMN_PDF_OUTPUT_DIR` (opcional) redireciona a gravação; o padrão é a pasta privada `.data/audits`.
-      { auditId, pdfFileName, buffer: rendered.buffer, ...(process.env.GMN_PDF_OUTPUT_DIR?.trim() ? { outputDir: process.env.GMN_PDF_OUTPUT_DIR.trim() } : {}) },
+      { scope: params.scope, auditId, pdfFileName, buffer: rendered.buffer, ...(process.env.GMN_PDF_OUTPUT_DIR?.trim() ? { outputDir: process.env.GMN_PDF_OUTPUT_DIR.trim() } : {}) },
       // Cópia durável só em bucket PRIVADO e opcional; nada vai ao bucket público.
       { supabase: getSupabaseAdmin(), bucket: process.env.SUPABASE_PRIVATE_AUDIT_BUCKET ?? null }
     );

@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   const snapshot = async (): Promise<Record<string, string>> => {
     const out: Record<string, string> = {};
     for (const table of TABLES) {
-      const { data, error } = await supabase.from(table).select('*').order('id', { ascending: true }).limit(5000);
+      const { data, error } = await supabase.from(table).select('*').eq('organization_id', scope.organizationId).order('id', { ascending: true }).limit(5000);
       if (error) throw new Error(`Falha ao ler ${table}: ${error.message}`);
       out[table] = `${(data ?? []).length}:${hashRows((data ?? []) as Record<string, unknown>[])}`;
     }
@@ -94,7 +94,7 @@ async function main(): Promise<void> {
       add(id, 'PDF recomposto em memória (legado)', rendered.pageCount > 0 && rendered.buffer.subarray(0, 5).toString() === '%PDF-', `${rendered.pageCount} páginas, ${rendered.buffer.byteLength} B`);
       add(id, 'relatório mostra o Score histórico gravado', stored?.value === raw?.overallScore, `linha histórica ${stored?.value}% = gravado ${raw?.overallScore}%`);
 
-      const chain = await resolvePdfWithFallbacks(id, state.diagrammer as never, { supabase: null, bucket: null, regenerate: async () => null });
+      const chain = await resolvePdfWithFallbacks(id, state.diagrammer as never, { scope, includeLegacy: true, supabase: null, bucket: null, regenerate: async () => null });
       add(id, 'PDF oficial servido do disco (cadeia de leitura)', chain.status === 200 && chain.source === 'local', chain.status === 200 ? `fonte ${chain.source}, ${chain.body.byteLength} B` : chain.error);
     }
   } finally {

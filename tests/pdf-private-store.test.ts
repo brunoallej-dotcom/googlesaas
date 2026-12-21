@@ -7,6 +7,8 @@ import { resolvePdfWithFallbacks } from '../src/lib/pdf/download-chain';
 import { downloadPrivatePdf, privateBucketName, privateObjectKey, uploadPrivatePdf } from '../src/lib/pdf/private-store';
 import { allowedPdfRoots, pdfReadCandidates } from '../src/lib/pdf/serve';
 import type { DiagrammerOutput } from '../src/types/gmn';
+import { ORG_A } from './helpers/saas-accounts-fixtures';
+import { testScope } from './helpers/tenant-scopes';
 
 const ID = '859b4021-404e-40fc-acba-da21e1fd4746';
 const NAME = 'auditoria-gmn-teste-859b4021.pdf';
@@ -40,6 +42,9 @@ function fakeSupabase(objects: Map<string, Buffer>) {
 
 test('armazenamento privado: chave validada, upload sem sobrescrever e download só de PDF', async () => {
   assert.equal(privateObjectKey(ID, NAME), `audits/${ID}/${NAME}`);
+  assert.equal(privateObjectKey(ID, NAME, ORG_A), `audits/${ORG_A}/${ID}/${NAME}`);
+  assert.throws(() => privateObjectKey(ID, NAME, '../x'));
+  assert.throws(() => privateObjectKey(ID, NAME, ''));
   assert.throws(() => privateObjectKey('../x', NAME));
   assert.throws(() => privateObjectKey(ID, '../segredo.pdf'));
   assert.throws(() => privateObjectKey(ID, 'a.txt'));
@@ -73,7 +78,7 @@ test('leitura: a pasta privada vem antes de public/audits (cópia migrada passa 
   await fs.mkdir(priv); await fs.mkdir(pub);
   await fs.writeFile(path.join(pub, NAME), Buffer.from('%PDF-publico'));
   await fs.writeFile(path.join(priv, NAME), Buffer.from('%PDF-privado'));
-  const result = await resolvePdfWithFallbacks(ID, diagrammer(`D:\\x\\public\\audits\\${NAME}`), { supabase: null, bucket: null, roots: [priv, pub], regenerate: async () => null });
+  const result = await resolvePdfWithFallbacks(ID, diagrammer(`D:\\x\\public\\audits\\${NAME}`), { scope: testScope, includeLegacy: true, supabase: null, bucket: null, roots: [priv, pub], regenerate: async () => null });
   assert.equal(result.status === 200 && result.source, 'local');
   assert.equal(result.status === 200 && result.body.toString(), '%PDF-privado');
 });
@@ -85,17 +90,17 @@ test('cadeia de leitura: local → bucket privado → recomposição → 404, se
   let regenerated = 0;
   const regenerate = async () => { regenerated++; return { body: Buffer.from('%PDF-recomposto') as Buffer<ArrayBuffer>, headers: { 'X-GMN-PDF-Regenerated': 'true' } }; };
 
-  const fromBucket = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { supabase: client, bucket: 'priv', roots, regenerate });
+  const fromBucket = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { scope: testScope, includeLegacy: true, supabase: client, bucket: 'priv', roots, regenerate });
   assert.equal(fromBucket.status === 200 && fromBucket.source, 'private-bucket');
   assert.equal(regenerated, 0, 'a cópia do bucket tem prioridade sobre recompor');
 
-  const rebuilt = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { supabase: client, bucket: null, roots, regenerate });
+  const rebuilt = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { scope: testScope, includeLegacy: true, supabase: client, bucket: null, roots, regenerate });
   assert.equal(rebuilt.status === 200 && rebuilt.source, 'regenerated');
   assert.equal(regenerated, 1);
 
-  const missing = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { supabase: null, bucket: null, roots, regenerate: async () => null });
+  const missing = await resolvePdfWithFallbacks(ID, diagrammer(`/x/${NAME}`), { scope: testScope, includeLegacy: true, supabase: null, bucket: null, roots, regenerate: async () => null });
   assert.equal(missing.status, 404);
-  const unfinished = await resolvePdfWithFallbacks(ID, undefined, { supabase: client, bucket: 'priv', roots, regenerate });
+  const unfinished = await resolvePdfWithFallbacks(ID, undefined, { scope: testScope, includeLegacy: true, supabase: client, bucket: 'priv', roots, regenerate });
   assert.equal(unfinished.status, 404);
   assert.equal(regenerated, 1, 'auditoria sem PDF finalizado não dispara recomposição');
 });

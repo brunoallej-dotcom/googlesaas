@@ -15,6 +15,8 @@ const DEV_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
 
 export interface TenantContext {
   readonly scope: TenantScope;
+  /** Conta interna (operador). Só decide a leitura de arquivos anteriores à S2; nunca amplia o filtro por conta. */
+  readonly isInternal: boolean;
 }
 
 export interface RequireTenantOptions {
@@ -65,7 +67,7 @@ export async function requireTenant(request: Request, options: RequireTenantOpti
     if (decision.via === 'DEV_BYPASS') result = getSupabaseAdmin() ? await internalScope(DEV_USER_ID) : issueTenantScope(DEV_ORGANIZATION_ID, DEV_USER_ID);
     else if (decision.session.k === 'C') result = await customerScope(decision.session, env, options);
     else result = isOperatorAllowed(decision.session.e, env) ? await internalScope(decision.session.u) : FORBIDDEN;
-    return 'organizationId' in result ? { scope: result } : refuse(result);
+    return 'organizationId' in result ? { scope: result, isInternal: decision.via === 'DEV_BYPASS' || decision.session.k === 'A' } : refuse(result);
   } catch (error) {
     logger.error('Consulta de conta falhou', { stage: 'auth', errorCode: 'ACCOUNTS_UNAVAILABLE', reason: error instanceof Error ? error.name : 'unknown' });
     return refuse(UNAVAILABLE);

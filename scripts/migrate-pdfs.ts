@@ -89,11 +89,13 @@ async function main(): Promise<void> {
   if (!supabase) throw new Error('Supabase não configurado.');
   const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!.replace(/\/$/, '');
   const storage = supabaseStoragePort(supabase, baseUrl);
-  const database = supabaseDatabasePort(supabase);
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const scope = await operationsScope(); // todos os PDFs anteriores à S2 são da conta interna
+  const database = supabaseDatabasePort(supabase, scope);
   const sourceBucket = process.env.SUPABASE_AUDIT_BUCKET?.trim() || 'gmn-audit-pdfs';
 
   const readTable = async (table: string): Promise<Record<string, unknown>[]> => {
-    const { data, error } = await supabase.from(table).select('*').order('id', { ascending: true }).limit(5000);
+    const { data, error } = await supabase.from(table).select('*').eq('organization_id', scope.organizationId).order('id', { ascending: true }).limit(5000);
     if (error) throw new Error(`Falha ao ler ${table}: ${error.message}`);
     return (data ?? []) as Record<string, unknown>[];
   };
@@ -194,8 +196,6 @@ async function main(): Promise<void> {
       process.env.SUPABASE_PRIVATE_AUDIT_BUCKET = bucket; // só no ambiente deste processo; .env.local não é tocado
       const { resolvePdfWithFallbacks } = await import('@/lib/pdf/download-chain');
       const { gmnRepository } = await import('@/lib/supabase');
-      const { operationsScope } = await import('@/lib/accounts/audit-scope');
-      const scope = await operationsScope();
       const { createSessionToken, OPERATOR_SESSION_VERSION, SESSION_COOKIE } = await import('@/lib/auth/session');
       const { sessionSecretFrom } = await import('@/lib/auth/guard');
       const operator = (process.env.GMN_OPERATOR_EMAILS ?? '').split(/[,;\s]+/)[0] ?? '';
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
         if (!item.local) continue;
         const state = await gmnRepository.getAuditState(scope, item.auditId);
         const diagrammer = state?.diagrammer as import('@/types/gmn').DiagrammerOutput | undefined;
-        const chain = await resolvePdfWithFallbacks(item.auditId, diagrammer, { supabase, bucket, roots: [path.join(emptyDir, 'a'), path.join(emptyDir, 'b')], regenerate: async () => null });
+        const chain = await resolvePdfWithFallbacks(item.auditId, diagrammer, { scope, includeLegacy: true, supabase, bucket, roots: [path.join(emptyDir, 'a'), path.join(emptyDir, 'b')], regenerate: async () => null });
         add(`cadeia de leitura só com o bucket privado: ${item.auditId.slice(0, 8)}`, chain.status === 200 && chain.source === 'private-bucket' && sha256(chain.body) === item.local.sha256, chain.status === 200 ? `fonte ${chain.source}, SHA ${sha256(chain.body).slice(0, 16)}` : chain.error);
         const request = (cookie: boolean): Request => new Request(`http://localhost/api/audit/${item.auditId}/pdf`, { headers: { host: 'localhost', ...(cookie ? { cookie: `${SESSION_COOKIE}=${token}` } : {}) } });
         const ctx = { params: Promise.resolve({ id: item.auditId }) };

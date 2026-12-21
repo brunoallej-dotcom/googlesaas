@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
 import { baseName, type AuditPointerRow, type BucketObject, type DatabasePort, type StoragePort } from './migration';
 
 /** Implementação real das portas de migração sobre o Supabase (service role, só no servidor/CLI). */
@@ -51,19 +52,21 @@ export function supabaseStoragePort(supabase: SupabaseClient, publicBaseUrl: str
   };
 }
 
-export function supabaseDatabasePort(supabase: SupabaseClient): DatabasePort {
+/** Só as linhas da conta de `scope`: na prática a interna, dona de todos os PDFs anteriores à S2. */
+export function supabaseDatabasePort(supabase: SupabaseClient, { organizationId }: TenantScope): DatabasePort {
   return {
     async listAuditsWithPdf() {
       const { data, error } = await supabase
         .from('gmn_audits')
         .select('id, pdf_storage_path, pdf_download_url, diagrammer_payload')
+        .eq('organization_id', organizationId)
         .not('pdf_storage_path', 'is', null)
         .order('created_at', { ascending: true });
       if (error) throw new Error(`Falha ao ler auditorias: ${error.message}`);
       return (data ?? []) as AuditPointerRow[];
     },
     async updatePointers(auditId, values, expected) {
-      let query = supabase.from('gmn_audits').update(values).eq('id', auditId);
+      let query = supabase.from('gmn_audits').update(values).eq('organization_id', organizationId).eq('id', auditId);
       if (expected) {
         // Compare-and-set: só altera se os ponteiros ainda forem os esperados.
         query = expected.pdf_download_url === null ? query.is('pdf_download_url', null) : query.eq('pdf_download_url', expected.pdf_download_url);

@@ -107,7 +107,7 @@ async function main(): Promise<void> {
 
   if (store) {
     const persisted = await persistReportPdf(
-      { auditId, pdfFileName, buffer: rendered.buffer },
+      { scope, auditId, pdfFileName, buffer: rendered.buffer },
       { supabase: getSupabaseAdmin(), bucket: process.env.SUPABASE_PRIVATE_AUDIT_BUCKET ?? null }
     );
     await gmnRepository.saveRegeneratedPdf(scope, auditId, {

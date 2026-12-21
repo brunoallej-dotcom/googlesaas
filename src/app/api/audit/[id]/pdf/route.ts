@@ -28,6 +28,8 @@ export async function GET(
     if (!state) return notFound('Auditoria não localizada.');
     const diagrammer = state.diagrammer as DiagrammerOutput | undefined;
     const result = await resolvePdfWithFallbacks(id, diagrammer, {
+      scope: access.scope,
+      includeLegacy: access.isInternal,
       supabase: getSupabaseAdmin(),
       bucket: privateBucketName(),
       regenerate: (auditId) => regeneratePdfFromDatabase(access.scope, auditId),

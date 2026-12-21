@@ -65,11 +65,20 @@ export function allowedPdfRoots(cwd: string = process.cwd(), env: Readonly<Recor
   return roots.map((root) => path.resolve(root));
 }
 
-/** Verdadeiro só se `file` é um `.pdf` dentro de uma das pastas permitidas (sem `..`, sem sair por links textuais). */
+/**
+ * Pastas de uma conta: só `<pasta>/<organizationId>/`. Os PDFs anteriores à S2, soltos nas pastas, são todos da conta interna; só ela os lê
+ * (`includeLegacy`).
+ */
+export function accountPdfRoots(organizationId: string, includeLegacy: boolean, roots: readonly string[] = allowedPdfRoots()): string[] {
+  const own = roots.map((root) => path.join(root, organizationId));
+  return includeLegacy ? [...own, ...roots] : own;
+}
+
+/** Verdadeiro só se `file` é um `.pdf` DIRETAMENTE numa das pastas permitidas: a subpasta de uma conta nunca é alcançada pela pasta de cima. */
 export function isPathInsideRoots(file: string, roots: readonly string[]): boolean {
   if (typeof file !== 'string' || file.includes('\0') || path.extname(file).toLowerCase() !== '.pdf') return false;
   const resolved = path.resolve(file);
-  return roots.some((root) => resolved.startsWith(root + path.sep));
+  return roots.some((root) => path.dirname(resolved) === root);
 }
 
 /**
