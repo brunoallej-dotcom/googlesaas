@@ -384,6 +384,16 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 - **Próximo:** prévia `AUTHENTICATED`, finalização e `RUN_CONFIRMED` (S-12 a S-15), destruição das chaves de ensaio (S-17) e o
   `p1-relatorio-ensaio.md`. Depois, a G2.
 
+## Rodada de 21/12/2026 — encerramento do ensaio W5.3 (Claude como manager)
+
+- **W5.3 APROVADO** pelo responsável em 21/12/2026: `docs/phase6-auditoria-link/p1-relatorio-ensaio.md`. Ponta a ponta na homologação;
+  produção não tocada. Chaves de ensaio `revoked` (#90) e destruídas, com o papel da frase.
+- **Lacunas declaradas** (D-06, D-07, D-10 e S-17 no relatório): guardar na cerimônia real o perfil do KDF, a saída do `namei` e a tela
+  de confirmação do `sign`; fazer a verificação de entrada antes do primeiro passo; "A reconferir" não foi visto na tela.
+- **Incidente D-09:** o IP de saída da estação foi bloqueado no firewall do provedor por reputação; ter um segundo caminho de acesso antes
+  da produção.
+- **Próximo:** G2 (16 ensaios e 2 atestações), com auditorias novas.
+
 ## Roadmap P1 (espelho de `docs/plan/implementation-waves.md`, que é a fonte da verdade)
 
 | Onda | Entrega | Status |
@@ -395,7 +405,7 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 | R1 | Confirmação de resultados pelo livro (ADR-0002) | ✅ R1.1–R1.6 mergeadas (#39, #41, #45, #46, #49 e o PR da R1.6); portão da R1 satisfeito no código |
 | R2 | Proveniência registrada no resultado (portão antes do primeiro resultado de produção) | ✅ R2.1 (#55) e R2.2 (#57) |
 | W4 | CLI `sign` (manifesto `v2`) | ✅ W4.1–W4.6 mergeadas (#38, #40, #42, #44, #48, #50); artefato único reproduzível, conferido no CI sob `--permission` |
-| W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); pilha de homologação no ar; W5.3 (ensaio) em execução desde 09/12/2026; assinatura offline e entrega pelo CI feitas em 19/12/2026 (#88); faltam S-12 a S-17 e o relatório |
+| W5 | Procedimento, dossiê e ensaio em homologação | ✅ W5.1 (#58), W5.2a (#59), W5.2b (#62) e W5.3 (ensaio aprovado em 21/12/2026, `docs/phase6-auditoria-link/p1-relatorio-ensaio.md`); canal pelo CI nas fatias P9.2, P9.3b e P9.5 |
 | W6 | Coleta LIVE nova da AUD-001 (autorização escrita específica) | ⬜ |
 
 ## Roadmap dos portões de produção fora do P1 (espelho da mesma fonte)
