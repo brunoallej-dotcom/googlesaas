@@ -398,6 +398,22 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 | W5 | Procedimento, dossiê e ensaio em homologação | 🟡 W5.1 (#58), W5.2a (#59) e W5.2b (#62) ✅; canal pelo CI nas fatias P9.2, P9.3b e P9.5 (P-9 decidido em 23/11); pilha de homologação no ar; W5.3 (ensaio) em execução desde 09/12/2026; assinatura offline e entrega pelo CI feitas em 19/12/2026 (#88); faltam S-12 a S-17 e o relatório |
 | W6 | Coleta LIVE nova da AUD-001 (autorização escrita específica) | ⬜ |
 
+## Roadmap SaaS multi-cliente (espelho de `docs/plan/implementation-waves.md`)
+
+Decisão do responsável em 21/12/2026: o produto será vendido como SaaS (cada cliente faz buscas, auditorias e relatórios, vendo só o que é seu;
+cobrança por fora no começo). Spec `docs/specs/saas-multi-tenant-v1.md` (**proposta, aguarda aprovação**). Hoje o sistema continua sendo de um operador só.
+
+| Onda | Entrega | Status |
+|---|---|---|
+| S0 | Spec, ADR-0005, modelo de ameaças e plano | 🟡 em revisão |
+| S1 | Contas e identidade | ⬜ |
+| S2 | Isolamento dos dados por conta | ⬜ |
+| S3 | Cotas de consumo | ⬜ |
+| S4 | Console do operador | ⬜ |
+| S5 | Experiência do cliente | ⬜ |
+| S6 | Jurídico e LGPD (revisão por advogado é do responsável) | ⬜ |
+| S7 | Ensaio em homologação e portão de produção | ⬜ |
+
 ## Roadmap dos portões de produção fora do P1 (espelho da mesma fonte)
 
 | Onda | Entrega | Status |

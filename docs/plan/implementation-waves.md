@@ -820,6 +820,84 @@ Motivos:
   real e `ssh`/`gh`/`npm` falsos) e `tests/link-audit-seals-tree.test.ts` (modo árvore do comando).
 - **Goal command**: `/goal npm test && grep -q "seals-deliver" .github/workflows/deploy.yml, stop after 3 tries`
 
+## SaaS multi-cliente v1 (S0–S7)
+
+> Spec de origem: `docs/specs/saas-multi-tenant-v1.md` (21/12/2026, **proposta; aguarda aprovação do responsável**). ADR-0005 e modelo de
+> ameaças `docs/security/threats/saas-multi-tenant.md`. Os critérios de aceite são os **MT-01 a MT-22** da spec §6 (revisão 2). Tudo roda primeiro
+> na **homologação** (laboratório Supabase); **produção só com autorização do responsável**, em decisão própria depois da S7.
+
+### Como o trabalho é dividido
+
+- **Quem escreve código:** o manager (sessão principal), em worktrees isolados em `~/projects/googlesaas-worktrees/`, um branch e um PR
+  por fatia. Os três workers estão em `readOnly`: **revisam e levantam, não escrevem**.
+- **wk1** (cruza serviços): revisão de segurança e isolamento do diff de cada fatia que toca banco, fila, Worker e arquivos; atualiza o
+  estado das ameaças.
+- **wk2** (tarefa mastigada): matriz **rota × teste cruzado A×B** e **critério MT-xx × teste**, conferência do `openapi.yaml` contra as rotas;
+  devolve as lacunas.
+- **wk3** (pequeno e isolado): conferências mecânicas, como a lista `test` do `package.json`, nomes de arquivos e textos de tela em pt-BR.
+- **Regra de aceite por fatia:** CI verde no commit exato, relatório do wk1 sem achado aberto de severidade alta, matriz do wk2 sem lacuna.
+  Saída de worker é informação, não aprovação: o manager confere no código antes de repetir.
+- **Nada é aprovado, mesclado em produção, implantado ou migrado em produção sem o responsável ver antes.**
+
+### Tabela
+
+| Onda | Entrega | Depende de | Paralela com | Tamanho estimado* | Status |
+|---|---|---|---|---|---|
+| S0 | Fundação documental: spec, ADR-0005, modelo de ameaças, este plano, índices; `CLAUDE.md` e `NOTES.md` deixam de dizer "não é SaaS" | — | — | 1 PR, docs | 🟡 em revisão (este PR) |
+| S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 aprovada | S6 | 2 PRs, 3 a 5 h | ⬜ |
+| S2 | Isolamento dos dados: migração `006` (`organization_id` e chaves estrangeiras compostas), repositório exige `TenantScope`, cache em memória fora da leitura, rotas de cliente com `no-store`, PDFs por conta, trava e dedupe por conta, Worker que reconstrói o job do banco, teste de varredura (MT-11) | S1 | S3 (parte do banco) | 4 PRs (S2a banco, cache e prospecção; S2b auditoria, fila e Worker; S2c PDFs; S2d varredura e fechamento), 6 a 10 h | ⬜ |
+| S3 | Cotas com teto rígido: `usage_events`, `reserve_usage` atômica, `start_audit` (auditoria e reserva na mesma transação), reserva **antes de cada chamada paga** no Worker, liquidação e estorno, varredura de reservas órfãs, DataForSEO desligado no modo SaaS, limites por conta | S1; encaixa no enqueue da S2b | S2a | 3 PRs, 5 a 8 h | ⬜ |
+| S4 | Console do operador: criar conta e usuário, senha de uso único, limites, bloquear e desbloquear, consumo e alertas | S1 e S3 | S5 | 2 PRs, 3 a 5 h | ⬜ |
+| S5 | Experiência do cliente: `/api/me`, consumo na tela, troca de senha obrigatória, avisos de limite, menus do operador ocultos, aceite dos termos | S2 e S3 | S4 | 2 PRs, 3 a 4 h | ⬜ |
+| S6 | Jurídico e LGPD: rascunho de termos e privacidade, retenção, exclusão por conta, registro de operações; **revisão por advogado fica com o responsável** | S0 | S1 a S5 | 1 PR, docs, 1 a 2 h meus + prazo externo | ⬜ |
+| S7 | Ensaio em homologação e portão de produção: duas contas fictícias, ataque cruzado em todas as rotas, esgotar cota, conta bloqueada, concorrência, relatório; depois, pedido de autorização para migrar e implantar em produção e para o piloto | S2, S3, S4, S5 | — | 1 PR, docs; ensaio 2 a 4 h + esperas do responsável | ⬜ |
+
+\* **Estimativa do manager, sem medição própria** de PRs deste tipo: soma de escrita, testes locais e ~15 min de CI por PR, **sem** as esperas por
+decisão ou ação do responsável (aprovações, `GMN_SESSION_SECRET`, deploy, revisão jurídica). Serve para ordem de grandeza, não para prazo.
+
+Ordem prática: S0 → S1 → {S2 ∥ S3} → {S4 ∥ S5} → S7, com a S6 em paralelo desde a S0.
+
+### S1 — Contas e identidade
+
+- **Escopo**: spec §5.1 (tabelas `organizations`, `organization_members`, `organization_quotas`, `usage_events`), §5.2.
+- **Critérios de aceite**: MT-04, MT-05 (requisições), MT-12, MT-14 (`005`), MT-15, MT-18.
+- **Testes**: `tests/saas-session.test.ts`, `tests/saas-guards.test.ts`, `tests/saas-migration-005.test.ts` (esquema em cópia local, sem rede).
+- **Fora**: dados de campanhas e auditorias (S2).
+- **Goal command**: `/goal npm test && npm run typecheck, stop after 3 tries`
+
+### S2 — Isolamento dos dados
+
+- **Escopo**: spec §5.1 (`006`), §5.3 (grupo "Cliente"), §5.5.
+- **Critérios de aceite**: MT-01, MT-02, MT-03, MT-08, MT-09, MT-11, MT-14 (`006`), MT-19, MT-20, MT-21.
+- **Testes**: `tests/saas-isolation-*.test.ts` (A×B por rota), `tests/saas-repository-sweep.test.ts`, `tests/saas-worker-tenant.test.ts`.
+- **Cuidado**: a migração `006` é sobre tabelas **com dados**: ensaiada só em cópia e no laboratório; contagens iguais antes e depois.
+- **Goal command**: `/goal npm test && npm run typecheck && npm run build, stop after 3 tries`
+
+### S3 — Cotas
+
+- **Escopo**: spec §5.4.
+- **Critérios de aceite**: MT-05 (Worker), MT-06, MT-07, MT-10, MT-17, MT-22.
+- **Testes**: `tests/saas-quota-*.test.ts` com provedor falso que conta chamadas e concorrência real contra o esquema local.
+- **Goal command**: `/goal npm test && npm run typecheck, stop after 3 tries`
+
+### S4 e S5 — Console do operador e experiência do cliente
+
+- **Critérios de aceite**: MT-13 e MT-16 (S4, mais a exibição de alertas); na S5, MT-01 a MT-04 e MT-18 vistos na interface, aviso de limite e troca de senha obrigatória.
+- **Testes**: `tests/saas-admin-*.test.ts`, `tests/saas-me-*.test.ts`; verificação em navegador real pelo manager, como nas ondas anteriores.
+
+### S6 — Jurídico e LGPD
+
+- **Entrega**: `docs/phase7-saas/` (rascunhos de termos, privacidade, retenção e exclusão). **Não é aconselhamento jurídico**; vale só depois da
+  revisão do responsável com um advogado. Sem critério MT próprio: cobre a ameaça T-MT-12 e a pergunta Q8 da spec.
+
+### S7 — Ensaio e portão
+
+- **Entrega**: `docs/phase7-saas/relatorio-ensaio-saas.md`, no padrão do relatório da W5.3. Passos: criar duas contas fictícias; A×B em
+  todas as rotas (MT-01 a MT-03); 20 pedidos simultâneos com saldo para 10 (MT-06); conta bloqueada (MT-05); sessão revogada (MT-18); Worker com
+  job adulterado (MT-08); estado real de `public/audits` e do bucket antigo no ambiente de produção (T-MT-11); migração em cópia do banco real (MT-14).
+- **Depois do relatório aprovado:** o responsável decide, caso a caso, (1) a cópia de segurança e a migração em produção, (2) o deploy
+  de produção pelo CI, (3) o primeiro cliente piloto.
+
 ## Notas de execução
 
 - Ondas sequenciais rodam na sessão principal, uma branch e um PR por onda (Conventional Commits). Merge por

@@ -20,5 +20,6 @@ or alongside its implementation.
 - [link-audit-p1-attestation](link-audit-p1-attestation.md) — produtor P1: atestação offline da coleta com manifesto Ed25519 (Fase 6)
 - [ci-deploy-and-seal-delivery](ci-deploy-and-seal-delivery.md) — deploy pelo CI (P-9) por SSH restrito a receptores de comando único, pilha de homologação e entrega dos manifestos selados do P1
 - [link-audit-production-gates](link-audit-production-gates.md) — portões de produção da Fase 6 fora do P1: guarda externa, papel administrativo, volumes e chaves, D5, portão consolidado e piloto mínimo
+- [saas-multi-tenant-v1](saas-multi-tenant-v1.md) — SaaS multi-cliente, primeira versão: contas, isolamento por cliente e limites mensais de consumo (**proposta**, aguarda aprovação)
 
 As specs anteriores da Fase 6 ficam em `docs/phase6-auditoria-link/` (mantidas como estão).
