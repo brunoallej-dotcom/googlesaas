@@ -63,7 +63,7 @@ Supabase de verdade.
 
 `saas-run.sh` aplica `005_saas_accounts.sql` e a reversão num PostgreSQL do Supabase descartável, no mesmo molde do `guard-run.sh`
 (`--pull never`, `--network none`, `--rm`; migração como `postgres`, conferências com `SET ROLE`). Parte do esquema atual (001 e 002)
-com uma linha em cada tabela e faz a ida e volta **sem** e **com** a 003. 16 verificações: banco errado recusado; histórico e catálogo
+com uma linha em cada tabela e faz a ida e volta **sem** e **com** a 003. 17 verificações: banco errado recusado; histórico e catálogo
 idênticos depois da reversão; tabela homônima de outra origem nunca tocada; pós-validação que desfaz tudo; privilégios reais de `anon`,
 `authenticated` e `service_role`; revogação de sessões (suspender, reativar, senha, mudança de conta e a corrida com duas conexões);
 regras de dados; `usage_events` só com acréscimo; reversão com dados recusada sem confirmação e

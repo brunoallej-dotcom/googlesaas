@@ -39,22 +39,26 @@ refused() {
   if out="$("$@" 2>&1)"; then fail "$label: deveria ter sido recusado (saída: $out)"; fi
   echo "$out" | grep -Eq "$pattern" || fail "$label: recusa inesperada: $out"
 }
-# todos os comandos (um por linha, na entrada) precisam falhar por falta de privilégio; roda tudo numa conexão só, como o papel dado
+# os N comandos (um por linha, na entrada) precisam falhar por falta de privilégio; roda tudo numa conexão só, como o papel dado
 all_denied() {
-  local role="$1" body="" line
-  while IFS= read -r line; do
+  local role="$1" expected="$2" body="" line n=0
+  while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
+    n=$((n + 1))
     body+="begin execute \$c\$$line\$c\$; raise exception 'PERMITIDO para $role: %', \$c\$$line\$c\$; exception when insufficient_privilege then null; end;"$'\n'
   done
+  eq "comandos exercitados como $role" "$expected" "$n"
   admin -c "set role $role" -c "do \$d\$ begin $body end \$d\$"
 }
-# cada comando (papel postgres) precisa violar a restrição de nome dado: "restrição|sql" por linha
+# cada um dos N comandos (papel postgres) precisa violar a restrição de nome dado: "restrição|sql" por linha
 all_violate() {
-  local body="" name sql
-  while IFS='|' read -r name sql; do
+  local expected="$1" body="" name sql n=0
+  while IFS='|' read -r name sql || [ -n "$name" ]; do
     [ -n "$name" ] || continue
+    n=$((n + 1))
     body+="begin execute \$c\$$sql\$c\$; raise exception 'ACEITO, deveria violar $name'; exception when integrity_constraint_violation then get stacked diagnostics v = constraint_name; if v <> '$name' then raise exception 'violou %, esperado $name', v; end if; end;"$'\n'
   done
+  eq "restrições exercitadas" "$expected" "$n"
   psql_as postgres -c "do \$d\$ declare v text; begin $body end \$d\$"
 }
 # retrato do que a 005 pode tocar: relações, colunas, restrições, funções, gatilhos, políticas, ACL e privilégios padrão
@@ -157,12 +161,9 @@ for role in anon authenticated; do
     done
     printf '%s\n' "update public.organizations set name = 'x'" "update public.organization_members set must_change_password = false" \
       "update public.organization_quotas set audits_per_month = 9" "update public.usage_events set units = 1" "select nextval('public.usage_events_id_seq')"
-  } | all_denied "$role"
-  for t in organizations organization_members organization_quotas usage_events; do
-    eq "RLS de $t para $role, mesmo com GRANT por engano" "0" "$(admin -c "begin" -c "grant all on public.$t to $role" -c "set local role $role" -c "select count(*) from public.$t" -c "rollback")"
-  done
+  } | all_denied "$role" 21
 done
-ok "anon e authenticated: nenhuma leitura, escrita ou sequência; e o RLS nega mesmo com um GRANT por engano, nas quatro tabelas"
+ok "anon e authenticated: nenhuma leitura, escrita ou sequência"
 
 A="$(as_role service_role "insert into public.organizations (name, kind) values ('Conta A', 'CUSTOMER') returning id")"
 B="$(as_role service_role "insert into public.organizations (name, kind) values ('Conta B', 'CUSTOMER') returning id")"
@@ -173,7 +174,7 @@ eq "cota alterada pelo mesmo upsert" "20|40|1200" "$(quota 20 40 1200)"
 eq "membro nasce com troca de senha obrigatória" "t|1" "$(as_role service_role "select must_change_password || '|' || session_version from public.organization_members where user_id = '$UA'" | sed 's/true/t/')"
 ok "service_role cria conta, membro e cota (inclusive por upsert); o membro nasce com troca de senha obrigatória"
 
-all_denied service_role <<SQL
+all_denied service_role 14 <<SQL
 delete from public.organizations
 delete from public.organization_members
 delete from public.organization_quotas
@@ -232,7 +233,7 @@ status "$C" ACTIVE
 eq "a reativação revoga o cookie emitido na corrida" "2" "$(sv "$UC")"
 ok "corrida entre criar membro e suspender: a sessão aberta naquele instante não volta a valer na reativação"
 
-all_violate <<SQL
+all_violate 15 <<SQL
 organizations_single_internal|insert into public.organizations (name, kind) values ('Outra', 'INTERNAL')
 organizations_internal_always_active|update public.organizations set status = 'SUSPENDED' where kind = 'INTERNAL'
 organizations_name_valid|insert into public.organizations (name, kind) values (' com espaço', 'CUSTOMER')
@@ -254,7 +255,7 @@ ok "o banco recusa cada valor ou vínculo inválido de contas, membros e cotas, 
 event() { psql_as postgres -c "insert into public.usage_events (organization_id, period, kind, units, ref_id, idempotency_key) values ('$A', '$1', '$2', $3, 'ref', '$4')"; }
 event 2026-12-01 AUDIT 1 k1
 event 2026-12-01 AUDIT -1 k2
-all_violate <<SQL
+all_violate 6 <<SQL
 usage_events_idempotency_unique|insert into public.usage_events (organization_id, period, kind, units, ref_id, idempotency_key) values ('$A', '2026-12-01', 'AUDIT', 1, 'r', 'k1')
 usage_events_period_first_day|insert into public.usage_events (organization_id, period, kind, units, ref_id, idempotency_key) values ('$A', '2026-12-21', 'AUDIT', 1, 'r', 'k3')
 usage_events_kind_valid|insert into public.usage_events (organization_id, period, kind, units, ref_id, idempotency_key) values ('$A', '2026-12-01', 'OUTRO', 1, 'r', 'k3')
@@ -267,6 +268,14 @@ for sql in "update public.usage_events set units = 5" "delete from public.usage_
 done
 ok "usage_events: só acréscimo mesmo para o dono da tabela; chave única, período, tipo e unidades validados"
 
+for t in organizations organization_members organization_quotas usage_events; do
+  [ "$(psql_as postgres -c "select count(*) from public.$t")" -gt 0 ] || fail "a prova do RLS precisa de linhas em $t"
+  for role in anon authenticated; do
+    eq "RLS de $t para $role, mesmo com GRANT por engano" "0" "$(admin -c "begin" -c "grant all on public.$t to $role" -c "set local role $role" -c "select count(*) from public.$t" -c "rollback")"
+  done
+done
+ok "RLS: com linhas nas quatro tabelas, anon e authenticated não veem nenhuma nem com um GRANT por engano"
+
 admin -c "delete from auth.users where id = '$UB'"
 eq "apagar o usuário no Auth remove o membro" "0" "$(admin -c "select count(*) from public.organization_members where user_id = '$UB'")"
 ok "apagar o usuário no Supabase Auth tira o acesso na hora"
@@ -275,11 +284,14 @@ ok "apagar o usuário no Supabase Auth tira o acesso na hora"
 refused "reversão com dados sem confirmação" 'exige a confirmação do responsável' apply "$ROLLBACK"
 eq "contas intactas depois da recusa" "4" "$(admin -c 'select count(*) from public.organizations')"
 psql_as postgres -c "create table public.dependente (organization_id uuid references public.organizations (id))"
-confirmed() { { echo "set gmn.saas_rollback_confirm = 'APAGAR-CONTAS-DO-SAAS';"; cat "$ROLLBACK"; echo "select 'confirmação restante: [' || current_setting('gmn.saas_rollback_confirm') || ']';"; } | psql_as postgres -f -; }
-refused "reversão com a 006 aplicada (dependência)" 'other objects depend on it' confirmed
+# a confirmação documentada: na mesma transação; a última linha mostra o que sobrou dela na MESMA conexão, dê certo ou não
+confirmed() { { echo "begin; set local gmn.saas_rollback_confirm = 'APAGAR-CONTAS-DO-SAAS';"; cat "$ROLLBACK"; echo "commit; select 'restou: [' || coalesce(current_setting('gmn.saas_rollback_confirm', true), '') || ']';"; } | psql_as postgres -v ON_ERROR_STOP=0 -f - 2>&1; }
+OUT="$(confirmed)"
+echo "$OUT" | grep -q 'other objects depend on it' || fail "reversão com a 006 aplicada (dependência): $OUT"
+eq "a confirmação morre com a reversão recusada" "restou: []" "$(echo "$OUT" | tail -1)"
 eq "nada apagado com dependência" "4|2" "$(admin -c "select (select count(*) from public.organizations) || '|' || (select count(*) from public.usage_events)")"
 psql_as postgres -c "drop table public.dependente"
-eq "a confirmação vale uma vez" "confirmação restante: []" "$(confirmed)"
+eq "a confirmação morre com a reversão concluída" "restou: []" "$(confirmed)"
 eq "catálogo depois da reversão confirmada" "$BEFORE" "$(snapshot)"
 eq "histórico intacto no fim" "$DATA" "$(contents)"
 ok "reversão com dados: recusada sem confirmação e com dependentes; confirmada, devolve o catálogo idêntico e preserva o histórico"

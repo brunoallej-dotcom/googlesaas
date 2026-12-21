@@ -100,7 +100,7 @@ create index usage_events_consumption on public.usage_events (organization_id, p
 create function public.gmn_usage_events_append_only() returns trigger
   language plpgsql set search_path = '' as $fn$
 begin
-  raise exception 'usage_events só aceita acréscimo (% recusado).', tg_op using errcode = '42501';
+  raise exception 'usage_events só aceita acréscimo (% recusado).', tg_op using errcode = '55000'; -- diferente de 42501: não se confunde com falta de privilégio
 end
 $fn$;
 create trigger usage_events_no_change before update or delete on public.usage_events
