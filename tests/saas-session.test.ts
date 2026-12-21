@@ -140,15 +140,21 @@ test('login: e-mail que é operador E membro de conta de cliente não entra com 
 });
 
 test('login: senha trocada durante a conferência ⇒ o cookie nasce com a versão anterior, já revogada', async () => {
-  const verify = loginDependencies.verify;
+  const { verify } = loginDependencies;
+  const { findMembershipByEmail } = accounts;
+  // banco lento: a linha é lida só depois de uma volta do laço, então uma consulta em paralelo com a senha já veria a versão nova
+  accounts.findMembershipByEmail = async (email) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    return findMembershipByEmail(email);
+  };
   loginDependencies.verify = async (...args) => {
     const user = await verify(...args); // o Auth confirma a senha antiga…
     accounts.change(USER_A, { sessionVersion: 2 }); // …e a troca de senha termina antes da resposta
     return user;
   };
-  const session = await verifySessionToken(tokenOf(await signIn(EMAILS[USER_A]!)), SESSION_SECRET);
-  assert.equal(session?.sv, 1);
-  const refused = await requireTenant(requestWith(await customerToken(USER_A, session?.sv)));
+  const token = tokenOf(await signIn(EMAILS[USER_A]!));
+  assert.equal((await verifySessionToken(token, SESSION_SECRET))?.sv, 1);
+  const refused = await requireTenant(requestWith(token));
   assert.equal(refused instanceof Response && refused.status, 401);
 });
 
@@ -184,20 +190,22 @@ test('MT-18: sair revoga as sessões do usuário no servidor, sem afetar outra c
 
 test('sair com cookie já revogado, adulterado, de operador ou sem cookie não derruba ninguém; banco fora do ar ainda limpa o cookie', async () => {
   accounts.change(USER_A, { sessionVersion: 5 });
+  const answers: string[] = [];
   for (const token of [await customerToken(USER_A, 4), await customerToken(USER_A, 5, 'x'.repeat(40)), await operatorToken(OPERATOR_EMAIL, SESSION_SECRET), null]) {
-    assert.equal((await signOut(token)).status, 200);
+    answers.push(((await (await signOut(token)).json()) as { serverSessions: string }).serverSessions);
   }
+  assert.deepEqual(answers, ['REVOKED', 'NOT_APPLICABLE', 'NOT_APPLICABLE', 'NOT_APPLICABLE']);
   assert.equal(versionOf(USER_A), 5);
   accounts.down = true;
   const response = await signOut(await customerToken(USER_A, 5));
-  assert.deepEqual(await response.json(), { ok: true, revoked: false }, 'não afirma que revogou');
+  assert.deepEqual(await response.json(), { ok: true, serverSessions: 'UNAVAILABLE' }, 'não afirma que revogou');
   assert.match(response.headers.get('set-cookie') ?? '', /Max-Age=0/);
 });
 
 test('MT-18: sair com o login de contas desligado também revoga: religar não ressuscita uma cópia do cookie', async () => {
   const token = await customerToken(USER_A);
   delete process.env.GMN_SAAS_CUSTOMER_LOGIN;
-  assert.deepEqual(await (await signOut(token)).json(), { ok: true, revoked: true });
+  assert.deepEqual(await (await signOut(token)).json(), { ok: true, serverSessions: 'REVOKED' });
   process.env.GMN_SAAS_CUSTOMER_LOGIN = '1';
   const refused = await requireTenant(requestWith(token));
   assert.equal(refused instanceof Response && refused.status, 401);
