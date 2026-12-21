@@ -880,7 +880,8 @@ Ordem prática: S0 → S1 → {S2 ∥ S3} → {S4 ∥ S5} → S7, com a S6 em pa
 
 - **Escopo**: spec §5.4.
 - **Critérios de aceite**: MT-05 (Worker), MT-06, MT-07, MT-10, MT-17, MT-22.
-- **Herdado da revisão da S2b**: identificar cada tentativa de execução e aceitar gravações só da tentativa vigente; na retomada, recuperar a rodada
+- **Herdado da revisão da S2b**: identificar cada tentativa de execução e aceitar gravações só da tentativa vigente (inclui a falha de um job
+  repetido que o BullMQ dá como travado, e a reivindicação confirmada cuja resposta se perdeu); na retomada, recuperar a rodada
   completa já gravada quando o Worker caiu entre gravar os 49 pontos e gravar o payload da auditoria (hoje a coleta seria paga de novo numa auditoria nova).
 - **Testes**: `tests/saas-quota-*.test.ts` com provedor falso que conta chamadas e concorrência real contra o esquema local.
 - **Goal command**: `/goal npm test && npm run typecheck, stop after 3 tries`

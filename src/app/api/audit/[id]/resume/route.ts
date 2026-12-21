@@ -7,7 +7,7 @@ import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 import { gmnRepository } from '@/lib/supabase';
 import { getCoordinationStore, readWorkerSignal } from '@/lib/worker-signal';
-import { ensureRedisReady, enqueueGmnAuditJob, republishedJobId } from '@/queues/audit-queue';
+import { ensureRedisReady, enqueueGmnAuditJob, resumedJobId } from '@/queues/audit-queue';
 
 const nothingToResume = (): NextResponse =>
   NextResponse.json(
@@ -73,7 +73,7 @@ export async function POST(
         return NextResponse.json({ error: 'A auditoria mudou de estado; atualize a tela.', code: 'STATE_CHANGED' }, { status: 409, headers: NO_STORE });
       }
       try {
-        await enqueueGmnAuditJob(id, { jobId: republishedJobId(id) });
+        await enqueueGmnAuditJob(id, { jobId: resumedJobId(id) });
       } catch (queueError: unknown) {
         await gmnRepository.markAuditFailed(access.scope, id, queueError instanceof Error ? queueError.message : String(queueError));
         return apiFailure(queueError, { route: 'POST /api/audit/[id]/resume', auditId: id });
