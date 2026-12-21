@@ -67,12 +67,13 @@ all_violate() {
 # retrato do que a 005 pode tocar: relações, colunas, restrições, funções, gatilhos, políticas, ACL e privilégios padrão
 snapshot() {
   admin -c "select string_agg(c.relname || ':' || c.relkind::text || ':' || c.relrowsecurity || ':' || c.relowner::regrole || ':' || coalesce(obj_description(c.oid, 'pg_class'), '-') || ':' || coalesce(c.relacl::text, '-'), ',' order by c.relname) from pg_class c where c.relnamespace = 'public'::regnamespace" \
-        -c "select string_agg(c.relname || '.' || a.attname || ':' || a.atttypid::regtype || ':' || a.attnotnull || ':' || coalesce(a.attacl::text, '-'), ',' order by c.relname, a.attnum) from pg_attribute a join pg_class c on c.oid = a.attrelid where c.relnamespace = 'public'::regnamespace and a.attnum > 0 and not a.attisdropped" \
+        -c "select string_agg(c.relname || '.' || a.attname || ':' || a.atttypid::regtype || ':' || a.attnotnull || ':' || coalesce(a.attacl::text, '-') || ':' || coalesce(col_description(a.attrelid, a.attnum), '-') || ':' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-'), ',' order by c.relname, a.attnum) from pg_attribute a join pg_class c on c.oid = a.attrelid left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum where c.relnamespace = 'public'::regnamespace and a.attnum > 0 and not a.attisdropped" \
         -c "select string_agg(conrelid::regclass || ':' || conname || ':' || pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname) from pg_constraint where connamespace = 'public'::regnamespace" \
+        -c "select string_agg(indexdef, ',' order by indexname) from pg_indexes where schemaname = 'public'" \
         -c "select string_agg(p.oid::regprocedure || ':' || p.proowner::regrole || ':' || md5(p.prosrc) || ':' || coalesce(p.proacl::text, '-'), ',' order by p.oid::regprocedure::text) from pg_proc p where p.pronamespace = 'public'::regnamespace" \
         -c "select string_agg(tgrelid::regclass || ':' || tgname, ',' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal" \
         -c "select count(*) from pg_trigger where tgrelid = 'auth.users'::regclass" \
-        -c "select string_agg(polrelid::regclass || ':' || polname || ':' || polpermissive || ':' || polroles::text || ':' || coalesce(pg_get_expr(polqual, polrelid), '-'), ',' order by polrelid::regclass::text) from pg_policy" \
+        -c "select string_agg(polrelid::regclass || ':' || polname || ':' || polpermissive || ':' || polroles::text || ':' || coalesce(pg_get_expr(polqual, polrelid), '-') || ':' || coalesce(pg_get_expr(polwithcheck, polrelid), '-'), ',' order by polrelid::regclass::text) from pg_policy" \
         -c "select string_agg(defaclrole::regrole || ':' || defaclnamespace || ':' || defaclobjtype::text || ':' || defaclacl::text, ',' order by defaclrole, defaclnamespace, defaclobjtype) from pg_default_acl"
 }
 # conteúdo das 5 tabelas (inclusive updated_at), sem as colunas que a 006 acrescenta
@@ -300,6 +301,13 @@ owners() { admin -c "select string_agg(n::text, '|' order by o) from (select 1 o
 WITH_ACCOUNTS="$(snapshot)"
 refused "006 com auditoria em andamento" '1 auditoria\(s\) em andamento' apply "$TENANT"
 eq "006 recusada não muda nada" "$WITH_ACCOUNTS" "$(snapshot)"
+# a 003 desfeita em parte: um privilégio que o RLS não cobre, e a política trocada
+admin -c "grant truncate on public.gmn_leads to authenticated"
+refused "006 com TRUNCATE exposto" 'authenticated tem TRUNCATE em public.gmn_leads' apply "$TENANT"
+admin -c "revoke truncate on public.gmn_leads from authenticated" -c "alter policy gmn_deny_all on public.gmn_audits using (true)"
+refused "006 com a política negar-tudo alterada" 'gmn_audits está sem o RLS negar-tudo' apply "$TENANT"
+admin -c "alter policy gmn_deny_all on public.gmn_audits using (false)"
+eq "a 003 inteira de novo" "$WITH_ACCOUNTS" "$(snapshot)"
 # histórico de verdade: concluído e com data antiga (sem os gatilhos, para fixar o updated_at)
 admin -c "set session_replication_role = replica" -c "update gmn_audits set status = 'COMPLETED', updated_at = '2026-10-01'" -c "update gmn_leads set updated_at = '2026-10-01'"
 DATA="$(contents)"
@@ -309,8 +317,13 @@ eq "conteúdo e updated_at idênticos depois da 006" "$DATA" "$(contents)"
 WITH_TENANT="$(snapshot)"
 refused "reaplicar a 006" 'já tem coluna da 006' apply "$TENANT"
 psql_as postgres -c "comment on column public.gmn_leads.organization_id is null"
-refused "reversão da 006 com estado parcial" 'só 4 das 5 tabelas' apply "$TENANT_ROLLBACK"
-psql_as postgres -c "comment on column public.gmn_leads.organization_id is 'gmn:006_saas_tenant_data'"
+refused "reversão da 006 com estado parcial" 'só 5 das 6 colunas' apply "$TENANT_ROLLBACK"
+psql_as postgres -c "comment on column public.gmn_leads.organization_id is 'gmn:006_saas_tenant_data'" -c "comment on column public.gmn_leads.field_provenance is 'de outro módulo'"
+refused "reversão da 006 com field_provenance de outra origem" 'só 5 das 6 colunas' apply "$TENANT_ROLLBACK"
+psql_as postgres -c "comment on column public.gmn_leads.field_provenance is 'gmn:006_saas_tenant_data'"
+old_snapshot() { { echo "begin isolation level repeatable read;"; cat "$1"; echo "commit;"; } | psql_as postgres -f -; }
+refused "reversão da 006 com fotografia antiga" 'rode em READ COMMITTED' old_snapshot "$TENANT_ROLLBACK"
+refused "reversão da 005 com fotografia antiga" 'rode em READ COMMITTED' old_snapshot "$ROLLBACK"
 apply "$TENANT_ROLLBACK"
 eq "catálogo depois da reversão da 006" "$WITH_ACCOUNTS" "$(snapshot)"
 eq "histórico intacto depois da reversão da 006" "$DATA" "$(contents)"
@@ -334,10 +347,12 @@ chain() {
 }
 chain "$A" e
 chain "$B" f
+as_role service_role "insert into public.prospecting_campaigns (id, organization_id, city, niche_keyword, center_lat, center_lng) values ('${ID}e7', '$A', 'Sem leads', 'nicho', 0, 0)"
+as_role service_role "insert into public.gmn_audits (id, organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('${ID}f5', '$B', '${ID}f2', 'place-igual', 'nicho', 0, 0)"
 # segunda auditoria da conta A, ainda sem rodada
 as_role service_role "insert into public.gmn_audits (id, organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('${ID}e5', '$A', '${ID}e2', 'place-igual', 'nicho', 0, 0)"
 refused "gravar sem dizer a conta" 'null value in column "organization_id"' as_role service_role "insert into public.prospecting_campaigns (city, niche_keyword, center_lat, center_lng) values ('Cidade', 'nicho', 0, 0)"
-all_violate 9 <<SQL
+all_violate 8 <<SQL
 prospecting_campaigns_organization_fkey|insert into public.prospecting_campaigns (organization_id, city, niche_keyword, center_lat, center_lng) values ('${ID}d9', 'Cidade', 'nicho', 0, 0)
 gmn_leads_organization_campaign_fkey|insert into public.gmn_leads (organization_id, campaign_id, place_id, business_name, primary_category, frontier_rank, frontier_page, whatsapp_status, website_status, latitude, longitude) values ('$B', '${ID}e1', 'p', 'E', 'c', 12, 1, 'MISSING', 'MISSING', 0, 0)
 gmn_audits_organization_lead_fkey|insert into public.gmn_audits (organization_id, lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng) values ('$B', '${ID}e2', 'p', 'n', 0, 0)
@@ -345,14 +360,23 @@ gmn_battlefield_rounds_organization_audit_fkey|insert into public.gmn_battlefiel
 gmn_battlefield_rounds_organization_lead_fkey|update public.gmn_battlefield_rounds set lead_id = '${ID}e2' where id = '${ID}f4'
 gmn_battlefield_rounds_organization_previous_fkey|update public.gmn_battlefield_rounds set previous_round_id = '${ID}e4' where id = '${ID}f4'
 gmn_battlefield_points_organization_round_fkey|insert into public.gmn_battlefield_points (organization_id, round_id, point_index, row_index, col_index, latitude, longitude, distance_from_center_meters, read_status, visual_tier) values ('$B', '${ID}e4', 1, 0, 1, 0, 0, 0, 'VALID', 'GREEN_TOP3')
-gmn_audits_organization_lead_fkey|update public.gmn_audits set organization_id = '$B' where id = '${ID}e5'
 gmn_leads_field_provenance_valid|update public.gmn_leads set field_provenance = '[]' where id = '${ID}e2'
 SQL
+# mudar dono e pai JUNTOS satisfaz as chaves: quem barra é o gatilho
+for sql in "prospecting_campaigns set organization_id = '$B' where id = '${ID}e7'" \
+  "gmn_leads set organization_id = '$B', campaign_id = '${ID}f1', place_id = 'outra' where id = '${ID}e2'" \
+  "gmn_audits set organization_id = '$B', lead_id = '${ID}f2' where id = '${ID}e5'" \
+  "gmn_battlefield_rounds set organization_id = '$B', audit_id = '${ID}f5', lead_id = '${ID}f2' where id = '${ID}e4'" \
+  "gmn_battlefield_points set organization_id = '$B', round_id = '${ID}f4', point_index = 1 where round_id = '${ID}e4'"; do
+  refused "trocar o dono: ${sql%% *}" "O dono de uma linha de public.${sql%% *} não muda" as_role service_role "update public.$sql"
+done
+as_role service_role "update public.gmn_audits set organization_id = organization_id, progress_percent = 7 where id = '${ID}e5'"
 ok "MT-19: o banco recusa ligação entre contas em toda a cadeia, inclusive a rodada anterior, a troca de dono e a gravação sem conta"
 
 as_role service_role "insert into public.gmn_battlefield_rounds (id, organization_id, audit_id, lead_id, place_id, keyword_pure, center_lat, center_lng, previous_round_id) values ('${ID}e6', '$A', '${ID}e5', '${ID}e2', 'place-igual', 'nicho', 0, 0, '${ID}e4')"
 as_role service_role "delete from public.gmn_audits where id = '${ID}e3'"
 eq "apagar a auditoria antiga só solta a rodada anterior" "$A|solta" "$(admin -c "select organization_id || '|' || coalesce(previous_round_id::text, 'solta') from public.gmn_battlefield_rounds where id = '${ID}e6'")"
+eq "a rodada e os pontos da auditoria apagada saíram; a rodada seguinte ficou" "${ID}e6|0" "$(admin -c "select string_agg(r.id::text, ',') || '|' || (select count(*) from public.gmn_battlefield_points where organization_id = '$A') from public.gmn_battlefield_rounds r where organization_id = '$A'")"
 eq "a conta B não foi afetada" "1" "$(admin -c "select count(*) from public.gmn_battlefield_points where organization_id = '$B'")"
 ok "apagar uma auditoria leva a rodada e os pontos dela, solta a rodada seguinte e não toca em outra conta"
 

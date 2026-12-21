@@ -29,7 +29,7 @@ test('a 006 e a reversão são atômicas: uma transação, ou um único bloco DO
 test('nem a 006 nem a reversão regravam ou apagam linhas: um UPDATE mudaria updated_at do histórico', () => {
   for (const sql of [MIGRATION, ROLLBACK]) {
     assert.doesNotMatch(sql, /^\s*(update|delete from|truncate|insert into)\s/im);
-    assert.doesNotMatch(sql, /drop (table|constraint|trigger|policy)/i);
+    assert.doesNotMatch(sql, /drop (table|constraint|policy)/i);
   }
   assert.doesNotMatch(MIGRATION, /\bdrop\b(?! default)/i);
 });
@@ -44,6 +44,13 @@ test('toda ligação pai-filho do esquema tem a chave composta por conta', () =>
   const composite = [...MIGRATION.matchAll(/foreign key \(organization_id, (\w+)\)\s+references public\.(\w+) \(organization_id, id\)/g)].map(([, column, table]) => `${column}->${table}`);
   assert.equal(parents.length, 6);
   assert.deepEqual(composite.sort(), parents.sort());
+});
+
+test('o dono é imutável nas cinco tabelas, e a reversão tira o gatilho de todas', () => {
+  const tables = ['prospecting_campaigns', 'gmn_leads', 'gmn_audits', 'gmn_battlefield_rounds', 'gmn_battlefield_points'];
+  const guarded = [...MIGRATION.matchAll(/create trigger (\w+)_owner_is_immutable before update on public\.(\w+)\s+for each row when \(old\.organization_id is distinct from new\.organization_id\)/g)];
+  assert.deepEqual(guarded.map(([, name, table]) => (name === table ? table : 'nome divergente')), tables);
+  assert.match(ROLLBACK, /drop trigger %I on public\.%I', t \|\| '_owner_is_immutable', t/);
 });
 
 test('a reversão não usa CASCADE e recusa dado de cliente sem oferecer confirmação para ele', () => {

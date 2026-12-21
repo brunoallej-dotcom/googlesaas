@@ -68,8 +68,8 @@ atual (001 e 002) com uma linha em cada tabela. 22 verificações, cerca de 1 mi
 - **005**, sem e com a 003: banco errado recusado; histórico e catálogo idênticos depois da reversão; tabela homônima de outra origem nunca
   tocada; pós-validação que desfaz tudo; privilégios reais de `anon`, `authenticated` e `service_role`; revogação de sessões (suspender,
   reativar, senha, mudança de conta e a corrida com duas conexões); regras de dados; `usage_events` só com acréscimo.
-- **006**: recusada sem a 005, sem a 003 e com auditoria em andamento; histórico todo na conta interna, com `updated_at` intacto; ligação entre
-  contas recusada em toda a cadeia; reversão idêntica, impossível com dado de cliente e com confirmação se houver procedência gravada.
+- **006**: recusada sem a 005, com a 003 ausente ou desfeita em parte e com auditoria em andamento; histórico todo na conta interna, com `updated_at` intacto; ligação entre
+  contas recusada em toda a cadeia, assim como a troca de dono; reversão idêntica, impossível com dado de cliente e com confirmação se houver procedência gravada.
 - A 005 não pode ser revertida antes da 006. Não precisa de Node.
 
 ```bash

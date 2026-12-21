@@ -114,7 +114,7 @@ Levantamento por leitura do código, em duas rodadas de workers; as linhas citad
   com valor padrão constante, retirado em seguida): um `UPDATE` mudaria `updated_at` das auditorias antigas. **Integridade entre contas no próprio banco:**
   `UNIQUE (organization_id, id)` nas tabelas-pai e chaves estrangeiras **compostas** `(organization_id, <pai>_id)` em toda a cadeia
   (lead → campanha, auditoria → lead, rodada → auditoria, lead e rodada anterior, ponto → rodada). Assim o banco recusa uma relação entre
-  contas diferentes mesmo que o código erre. Nada é apagado nem movido; a migração aplicada **antes** não é editada; há arquivo de reversão.
+  contas diferentes mesmo que o código erre, e um gatilho impede trocar o dono de uma linha (mudar dono e pai juntos passaria pelas chaves). Nada é apagado nem movido; a migração aplicada **antes** não é editada; há arquivo de reversão.
 - **Procedência do lead (`006`):** `gmn_leads.field_provenance` (quais campos foram coletados de fato). Hoje só existe na memória do processo web;
   como o Worker passa a montar o lead só com o banco (§5.5), sem ela o Juiz perderia a prova de perfil reivindicado e trataria nota desconhecida como conhecida.
 - **Novas tabelas e função:** RLS ligado com política "negar tudo" e privilégios revogados de `anon` e `authenticated` (como a `003`), e a
