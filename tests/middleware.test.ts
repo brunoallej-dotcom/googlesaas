@@ -3,6 +3,8 @@ import test from 'node:test';
 import { NextRequest } from 'next/server';
 import { middleware } from '../src/middleware';
 import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { accountDependencies } from '../src/lib/accounts/store';
+import { InMemoryAccounts } from './helpers/saas-accounts-fixtures';
 import { OPERATOR_USER_ID, operatorToken } from './helpers/session-tokens';
 
 const SECRET = 'service-role-key-de-teste-0123456789';
@@ -74,6 +76,7 @@ test('rotas de API recusam requisições sem sessão mesmo se o middleware for c
 test('com sessão, IDs que não são UUID são recusados (400) antes de qualquer leitura', async () => {
   set();
   const { GET: pdf } = await import('../src/app/api/audit/[id]/pdf/route');
+  accountDependencies.store = new InMemoryAccounts();
   const token = await operatorToken('ana@empresa.com', SECRET);
   const request = new Request('http://app.local/api/audit/x/pdf', { headers: { host: 'app.local', cookie: `${SESSION_COOKIE}=${token}` } });
   const response = await pdf(request, { params: Promise.resolve({ id: '../../etc/passwd' }) });

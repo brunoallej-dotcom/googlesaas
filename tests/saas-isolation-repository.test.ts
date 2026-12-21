@@ -44,6 +44,11 @@ const isTrue = (result: unknown): void => assert.equal(result, true);
 const exists = (result: unknown): void => assert.ok(result);
 const nothing = (result: unknown): void => assert.equal(result, undefined);
 
+const seenOf = (auditId: string): { status: string; updatedAt: string } => {
+  const row = database.tables.gmn_audits.find(({ id }) => id === auditId)!;
+  return { status: String(row.status), updatedAt: String(row.updated_at) };
+};
+
 /** Um caso por função pública. Função nova sem caso aqui faz a varredura falhar. */
 const PROBES: Record<string, Probe> = {
   saveProspectingCampaign: { run: ({ campaign }) => gmnRepository.saveProspectingCampaign(testScope, { ...campaignOf('c'), leads: campaignOf('c').leads.map((lead, i) => (campaign === b.campaign && i === 0 ? { ...lead, id: b.campaign.leads[0]!.id } : lead)) }), own: nothing, foreign: 'rejects' },
@@ -56,9 +61,10 @@ const PROBES: Record<string, Probe> = {
   createAuditJob: { run: ({ campaign }) => gmnRepository.createAuditJob(testScope, inputOf(NEW_ID, campaign)), own: nothing, foreign: 'rejects' },
   updateAuditProgress: { run: ({ queued }) => gmnRepository.updateAuditProgress(testScope, queued.auditId, 'RUNNING_REVIEWER', 80, 'REVIEWER'), own: nothing, foreign: 'rejects' },
   claimAudit: { run: ({ queued }) => gmnRepository.claimAudit(testScope, queued.auditId), own: isTrue, foreign: isFalse },
-  requeueAuditForResume: { run: async (target) => { await gmnRepository.claimAudit(target.scope, target.queued.auditId); return gmnRepository.requeueAuditForResume(testScope, target.queued.auditId); }, own: isTrue, foreign: isFalse },
+  requeueAuditForResume: { run: async (target) => { await gmnRepository.claimAudit(target.scope, target.queued.auditId); return gmnRepository.requeueAuditForResume(testScope, target.queued.auditId, seenOf(target.queued.auditId)); }, own: isTrue, foreign: isFalse },
   listAuditsForLeadKeyword: { run: () => gmnRepository.listAuditsForLeadKeyword(testScope, PLACE, KEYWORD), own: (rows) => assert.deepEqual(idsOf(rows), [a.completed.auditId, a.queued.auditId]), foreign: (rows) => assert.deepEqual(idsOf(rows), [a.completed.auditId, a.queued.auditId]) },
   getAuditRunInput: { run: ({ queued }) => gmnRepository.getAuditRunInput(testScope, queued.auditId), own: (input: { lead: { id: string } }) => assert.equal(input.lead.id, a.queued.lead.id), foreign: isNull },
+  failUnclaimedAudit: { run: ({ queued }) => gmnRepository.failUnclaimedAudit(testScope, queued.auditId, 'falha de teste'), own: isTrue, foreign: isFalse },
   markAuditFailed: { run: ({ queued }) => gmnRepository.markAuditFailed(testScope, queued.auditId, 'falha de teste'), own: nothing, foreign: 'rejects' },
   getAuditState: { run: ({ completed }) => gmnRepository.getAuditState(testScope, completed.auditId), own: exists, foreign: isNull },
   getAuditForReport: { run: ({ completed }) => gmnRepository.getAuditForReport(testScope, completed.auditId), own: exists, foreign: isNull },
@@ -106,6 +112,27 @@ test('falha ao gravar os leads desfaz só a campanha da própria conta', async (
   const leads = campaign.leads.map((lead, index) => (index === 3 ? { ...lead, id: b.campaign.leads[3]!.id } : lead));
   await assert.rejects(gmnRepository.saveProspectingCampaign(testScope, { ...campaign, leads }), /leads de fronteira/);
   assert.deepEqual(database.tables.prospecting_campaigns.map(({ id }) => id), [a.campaign.campaignId, b.campaign.campaignId]);
+});
+
+test('falha ao gravar os 49 pontos desfaz só a rodada, com o filtro da conta', async () => {
+  const round = await roundOf(NEW_ID);
+  const [first] = round.points;
+  await assert.rejects(gmnRepository.saveBattlefieldRound(testScope, a.queued.auditId, a.queued.lead.id, { ...round, points: [first!, first!] }), /49 pontos/);
+  assert.equal(database.requests.at(-1)?.method, 'DELETE');
+  assertScoped(database.requests, ORG_A, 'limpeza da rodada');
+  assert.deepEqual(database.tables.gmn_battlefield_rounds.map(({ id }) => id), [a.round.roundId, b.round.roundId]);
+});
+
+test('retomada: quem leu um estado que já mudou não devolve a auditoria para a fila', async () => {
+  const { auditId } = a.queued;
+  await gmnRepository.markAuditFailed(testScope, auditId, 'falha de teste');
+  const seen = seenOf(auditId);
+  assert.equal(await gmnRepository.requeueAuditForResume(testScope, auditId, seen), true);
+  await gmnRepository.claimAudit(testScope, auditId);
+  assert.equal(await gmnRepository.requeueAuditForResume(testScope, auditId, seen), false, 'a segunda retomada não derruba a execução em curso');
+  const running = seenOf(auditId);
+  assert.equal(await gmnRepository.requeueAuditForResume(testScope, auditId, { ...running, updatedAt: '2020-01-01T00:00:00.000Z' }), false, 'a execução deu sinal depois da leitura');
+  assert.equal(seenOf(auditId).status, 'RUNNING_EXTRACTION');
 });
 
 test('MT-09: a rodada anterior de outra conta nunca vira base de comparação', async () => {

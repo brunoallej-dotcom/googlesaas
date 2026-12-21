@@ -7,7 +7,16 @@ import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 import { gmnRepository } from '@/lib/supabase';
 import { getCoordinationStore, readWorkerSignal } from '@/lib/worker-signal';
-import { ensureRedisReady, enqueueGmnAuditJob } from '@/queues/audit-queue';
+import { ensureRedisReady, enqueueGmnAuditJob, republishedJobId } from '@/queues/audit-queue';
+
+const nothingToResume = (): NextResponse =>
+  NextResponse.json(
+    {
+      error: 'Não há dados gravados para retomar. Uma nova coleta consome 49 consultas pagas e precisa ser confirmada na tela de leads.',
+      code: 'NOTHING_TO_RESUME',
+    },
+    { status: 409, headers: NO_STORE }
+  );
 
 /**
  * POST /api/audit/[id]/resume
@@ -28,15 +37,7 @@ export async function POST(
     const state = await gmnRepository.getAuditState(access.scope, id);
     if (!state) return NextResponse.json({ error: 'Auditoria não localizada.', code: 'NOT_FOUND' }, { status: 404, headers: NO_STORE });
 
-    if (!hasReusableBattlefield(state)) {
-      return NextResponse.json(
-        {
-          error: 'Não há dados gravados para retomar. Uma nova coleta consome 49 consultas pagas e precisa ser confirmada na tela de leads.',
-          code: 'NOTHING_TO_RESUME',
-        },
-        { status: 409, headers: NO_STORE }
-      );
-    }
+    if (!hasReusableBattlefield(state)) return nothingToResume();
     await ensureRedisReady();
     const coordination = getCoordinationStore();
     const signal = await readWorkerSignal(coordination);
@@ -60,17 +61,19 @@ export async function POST(
       return NextResponse.json({ error: 'Dados originais da auditoria indisponíveis.', code: 'PAYLOAD_UNAVAILABLE' }, { status: 409, headers: NO_STORE });
     }
 
+    if (!hasReusableBattlefield(state, input.lead.placeId)) return nothingToResume();
+
     const lockKey = enqueueLockKey(access.scope, input.lead.placeId, input.targetKeyword);
     if (!(await coordination.setIfAbsent(lockKey, access.scope.userId, 120))) {
       return NextResponse.json({ error: 'Já existe uma solicitação em andamento para esta auditoria.', code: 'ALREADY_RUNNING' }, { status: 409, headers: NO_STORE });
     }
     try {
-      // Compare-and-set: se alguém retomou/concluiu no meio tempo, nada é enfileirado.
-      if (!(await gmnRepository.requeueAuditForResume(access.scope, id))) {
+      // Compare-and-set sobre o que foi lido acima: se alguém retomou, executou ou concluiu nesse meio tempo, nada é enfileirado.
+      if (!(await gmnRepository.requeueAuditForResume(access.scope, id, { status: String(state.status), updatedAt: String(state.updatedAt) }))) {
         return NextResponse.json({ error: 'A auditoria mudou de estado; atualize a tela.', code: 'STATE_CHANGED' }, { status: 409, headers: NO_STORE });
       }
       try {
-        await enqueueGmnAuditJob(id, { jobId: `${id}-resume-${Date.now()}` });
+        await enqueueGmnAuditJob(id, { jobId: republishedJobId(id) });
       } catch (queueError: unknown) {
         await gmnRepository.markAuditFailed(access.scope, id, queueError instanceof Error ? queueError.message : String(queueError));
         return apiFailure(queueError, { route: 'POST /api/audit/[id]/resume', auditId: id });

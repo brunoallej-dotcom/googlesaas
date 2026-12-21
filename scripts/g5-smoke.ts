@@ -123,7 +123,7 @@ async function main(): Promise<void> {
 
     const { processAuditJob } = await import('@/workers/audit-worker');
     const progress: number[] = [];
-    const job = { id: 'g5-smoke', data: { auditId }, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
+    const job = { id: auditId, data: { auditId }, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
     console.log = () => undefined; // os agentes registram JSON
     const first = await processAuditJob(job as never);
     const second = await processAuditJob(job as never); // job duplicado/reentregue

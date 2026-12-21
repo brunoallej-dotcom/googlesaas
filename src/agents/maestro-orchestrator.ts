@@ -9,6 +9,7 @@ import type {
   VitrineMetrics,
 } from '@/types/gmn';
 import type { TenantScope } from '@/lib/accounts/tenant-scope';
+import { hasReusableBattlefield } from '@/lib/audit-liveness';
 import { StructuredLogger } from '@/lib/logger';
 import { gmnRepository } from '@/lib/supabase';
 import { reputationAgent } from './reputation-agent';
@@ -50,15 +51,10 @@ export class MaestroOrchestrator {
     const battlefield = state.battlefield as BattlefieldMetrics | undefined;
     const reputation = state.reputation as ReputationMetrics | undefined;
     const vitrine = state.vitrine as VitrineMetrics | undefined;
-    const battlefieldComplete =
-      battlefield !== undefined &&
-      battlefield.placeId === placeId &&
-      Array.isArray(battlefield.points) &&
-      battlefield.points.length === 49;
     return {
       ...(reputation ? { reputation } : {}),
       ...(vitrine ? { vitrine } : {}),
-      ...(battlefieldComplete ? { battlefield } : {}),
+      ...(battlefield && hasReusableBattlefield(state, placeId) ? { battlefield } : {}),
     };
   }
 

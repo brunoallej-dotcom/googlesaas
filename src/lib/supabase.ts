@@ -616,10 +616,10 @@ export class GmnRepository {
 
   /**
    * Devolve uma auditoria parada (FAILED ou RUNNING_* sem sinal de vida) para `QUEUED`, preservando
-   * todos os payloads já coletados. Compare-and-set: se ela terminou ou foi retomada nesse meio
-   * tempo, devolve `false`.
+   * todos os payloads já coletados. Compare-and-set sobre o estado e o horário que quem chamou leu
+   * (`seen`): se ela terminou, foi retomada ou voltou a executar nesse meio tempo, devolve `false`.
    */
-  public async requeueAuditForResume(scope: TenantScope, auditId: string): Promise<boolean> {
+  public async requeueAuditForResume(scope: TenantScope, auditId: string, seen: { readonly status: string; readonly updatedAt: string }): Promise<boolean> {
     const supabase = getSupabaseAdmin();
     if (!supabase) return false;
     const { data, error } = await supabase
@@ -627,6 +627,8 @@ export class GmnRepository {
       .update({ status: 'QUEUED', error_message: null })
       .eq('organization_id', scope.organizationId)
       .eq('id', auditId)
+      .eq('status', seen.status)
+      .eq('updated_at', seen.updatedAt)
       .in('status', ['FAILED', 'RUNNING_EXTRACTION', 'RUNNING_RIVALS_AND_JUDGE', 'RUNNING_STRATEGIST', 'RUNNING_REVIEWER', 'RUNNING_DIAGRAMMER'])
       .select('id')
       .maybeSingle();
@@ -687,6 +689,22 @@ export class GmnRepository {
       gridZoom: String(row.grid_zoom ?? '15z'),
       gridStepMeters: Number(row.grid_step_meters ?? 500),
     };
+  }
+
+  /** Falha ANTES da reivindicação: só a auditoria que ainda está na fila vira FAILED; uma execução em curso por outro job não é tocada. */
+  public async failUnclaimedAudit(scope: TenantScope, auditId: string, errorMessage: string): Promise<boolean> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return false;
+    const { data, error } = await supabase
+      .from('gmn_audits')
+      .update({ status: 'FAILED', error_message: errorMessage })
+      .eq('organization_id', scope.organizationId)
+      .eq('id', auditId)
+      .eq('status', 'QUEUED')
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error(`Falha ao atualizar auditoria ${auditId}: ${error.message}`);
+    return Boolean(data);
   }
 
   /** Preserve the last achieved percentage and expose the real failure. */

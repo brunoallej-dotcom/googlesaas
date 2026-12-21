@@ -108,7 +108,7 @@ const AUDIT_ID = '00000000-0000-4000-8000-0000000000e1';
 test('Worker: job duplicado ou reentregue NÃO executa o pipeline (nenhuma consulta paga)', async () => {
   let ran = 0;
   const progress: unknown[] = [];
-  const job = { id: 'j1', data: { auditId: AUDIT_ID }, updateProgress: async (value: unknown) => { progress.push(value); } };
+  const job = { id: AUDIT_ID, data: { auditId: AUDIT_ID }, updateProgress: async (value: unknown) => { progress.push(value); } };
   const deps = (claimed: boolean) => ({
     scopeOf: async () => testScope,
     load: async () => ({ auditId: AUDIT_ID, lead: { placeId: 'p1' }, targetKeyword: 'x' }) as never,
@@ -136,19 +136,21 @@ test('Worker: job travado/falho persiste o estado FAILED (a auditoria não fica 
   const { handleJobFailure } = await import('../src/workers/audit-worker');
   const saved: [string, string][] = [];
   const scopeOf = async () => testScope;
-  await handleJobFailure({ id: 'j9', data: { auditId: AUDIT_ID } }, new Error('job stalled more than allowable limit'), {
+  const failUnclaimed = async () => false;
+  await handleJobFailure({ id: AUDIT_ID, data: { auditId: AUDIT_ID } }, new Error('job stalled more than allowable limit'), {
     scopeOf,
+    failUnclaimed,
     markFailed: async (scope, id, message) => { saved.push([`${scope.organizationId} ${id}`, message]); },
   });
   assert.deepEqual(saved, [[`${testScope.organizationId} ${AUDIT_ID}`, 'job stalled more than allowable limit']]);
 
   // sem auditId (ou com um que não é UUID) nada é lido nem gravado; e falha ao gravar não derruba o Worker
   let touched = 0;
-  const never = { scopeOf: async () => { touched += 1; return testScope; }, markFailed: async () => { touched += 1; } };
+  const never = { scopeOf: async () => { touched += 1; return testScope; }, markFailed: async () => { touched += 1; }, failUnclaimed: async () => { touched += 1; return false; } };
   await handleJobFailure(undefined, new Error('x'), never);
   await handleJobFailure({ id: 'j', data: { auditId: 'aud-10' } }, new Error('x'), never);
   assert.equal(touched, 0);
-  await handleJobFailure({ id: 'j', data: { auditId: AUDIT_ID } }, new Error('x'), { scopeOf, markFailed: async () => { throw new Error('Supabase fora do ar'); } });
+  await handleJobFailure({ id: AUDIT_ID, data: { auditId: AUDIT_ID } }, new Error('x'), { scopeOf, failUnclaimed, markFailed: async () => { throw new Error('Supabase fora do ar'); } });
 });
 
 test('retomada só existe com o Campo de Batalha completo gravado (senão seria uma coleta nova e paga)', async () => {

@@ -38,19 +38,45 @@ afterEach(async () => {
   await fs.rm(outputDir, { recursive: true, force: true });
 });
 
-const job = (data: unknown): never => ({ id: 'job-de-teste', data, updateProgress: async () => undefined }) as never;
+const job = (data: unknown, id = String((data as { auditId?: unknown } | null)?.auditId)): never => ({ id, data, updateProgress: async () => undefined }) as never;
 const audit = (id: string) => database.tables.gmn_audits.find((row) => row.id === id)!;
 
 test('MT-08: job adulterado (outra conta, outra empresa, outra palavra) executa só com os dados do banco', async () => {
   const before = database.rowsOf(ORG_B);
   const result = await processAuditJob(job({ auditId: a.queued.auditId, organizationId: ORG_B, lead: { ...b.queued.lead, placeId: 'ChIJ_ADULTERADO' }, targetKeyword: 'palavra adulterada', resume: true }));
-  assert.equal('status' in result && result.status, 'COMPLETED');
+  assert.deepEqual(result, { auditId: a.queued.auditId, status: 'COMPLETED' }, 'o Redis não recebe o dossiê');
   assert.equal(database.externalCalls.length, POINTS);
   const row = audit(a.queued.auditId);
   assert.equal(row.organization_id, ORG_A);
   assert.equal(row.target_keyword, a.queued.targetKeyword);
   assert.equal((row.battlefield_payload as { placeId: string }).placeId, PLACE);
   assert.deepEqual(database.rowsOf(ORG_B), before);
+});
+
+test('MT-08: job com o auditId trocado pelo de outra conta não executa nem marca falha', async () => {
+  const before = [database.rowsOf(ORG_A), database.rowsOf(ORG_B)];
+  for (const id of [a.queued.auditId, `${a.queued.auditId}-resume-1`, `${b.queued.auditId}-resume-x`, 'qualquer']) {
+    const tampered = job({ auditId: b.queued.auditId }, id);
+    assert.deepEqual(await processAuditJob(tampered), { skipped: true, reason: 'INVALID_JOB' }, id);
+    await handleJobFailure(tampered, new Error('falha de teste'));
+  }
+  assert.deepEqual([database.rowsOf(ORG_A), database.rowsOf(ORG_B)], before);
+  assert.deepEqual(database.externalCalls, []);
+});
+
+test('entrega duplicada que falha antes da reivindicação não derruba a execução em curso; a que está na fila vira falha', async () => {
+  const lead = database.tables.gmn_leads.find(({ id }) => id === a.queued.lead.id)!;
+  lead.place_id = 'ChIJ_DIVERGENTE'; // o banco responde, mas os dados não fecham: erro antes do claim
+  const duplicated = job({ auditId: a.queued.auditId }, `${a.queued.auditId}-resume-1766000000000`);
+  const failure = await processAuditJob(duplicated).then(() => null, (error: Error) => error);
+  assert.match(String(failure?.message), /incompletos/);
+  audit(a.queued.auditId).status = 'RUNNING_EXTRACTION';
+  await handleJobFailure(duplicated, failure!);
+  assert.equal(audit(a.queued.auditId).status, 'RUNNING_EXTRACTION');
+  audit(a.queued.auditId).status = 'QUEUED';
+  await handleJobFailure(duplicated, failure!);
+  assert.equal(audit(a.queued.auditId).status, 'FAILED');
+  assert.deepEqual(database.externalCalls, []);
 });
 
 test('MT-08: job sem auditoria válida, inexistente ou repetido termina sem nenhuma chamada paga', async () => {
@@ -82,7 +108,7 @@ test('MT-09: as duas contas auditam a mesma empresa ao mesmo tempo, cada uma com
 
 test('falha do job marca só a auditoria dele, na conta dona da linha', async () => {
   const before = database.rowsOf(ORG_A);
-  await handleJobFailure({ id: 'j', data: { auditId: b.queued.auditId, organizationId: ORG_A } }, new Error('falha de teste'));
+  await handleJobFailure({ id: b.queued.auditId, data: { auditId: b.queued.auditId, organizationId: ORG_A } }, new Error('falha de teste'));
   assert.equal(audit(b.queued.auditId).status, 'FAILED');
   assert.deepEqual(database.rowsOf(ORG_A), before);
 });
