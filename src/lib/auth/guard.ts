@@ -1,4 +1,4 @@
-import { readCookie, SESSION_COOKIE, verifySessionToken } from './session';
+import { readCookie, SESSION_COOKIE, verifySessionToken, type SessionPayload } from './session';
 
 /**
  * Decisão de acesso, sem dependências de Node (roda no middleware Edge e nas rotas).
@@ -7,18 +7,39 @@ import { readCookie, SESSION_COOKIE, verifySessionToken } from './session';
  */
 export type AuthEnv = Readonly<Record<string, string | undefined>>;
 
-export type AccessDecision =
-  | { readonly ok: true; readonly operator: string; readonly via: 'SESSION' | 'DEV_BYPASS' }
-  | {
-      readonly ok: false;
-      readonly status: 401 | 403 | 503;
-      readonly code: 'NO_SESSION' | 'INVALID_SESSION' | 'NOT_ALLOWED' | 'AUTH_NOT_CONFIGURED' | 'CROSS_ORIGIN';
-      readonly message: string;
-    };
+export interface AccessDenied {
+  readonly ok: false;
+  readonly status: 401 | 403 | 503;
+  readonly code: 'NO_SESSION' | 'INVALID_SESSION' | 'NOT_ALLOWED' | 'AUTH_NOT_CONFIGURED' | 'CROSS_ORIGIN';
+  readonly message: string;
+}
 
-/** Segredo de assinatura: derivado de uma chave que já existe só no servidor. */
+export type AccessDecision = { readonly ok: true; readonly operator: string; readonly via: 'SESSION' | 'DEV_BYPASS' } | AccessDenied;
+
+/** Quem está pedindo, antes de decidir a que tem direito. */
+export type SessionDecision =
+  | { readonly ok: true; readonly via: 'SESSION'; readonly session: SessionPayload }
+  | { readonly ok: true; readonly via: 'DEV_BYPASS' }
+  | AccessDenied;
+
+export const INVALID_SESSION: AccessDenied = { ok: false, status: 401, code: 'INVALID_SESSION', message: 'Sessão inválida ou expirada.' };
+const NOT_ALLOWED: AccessDenied = { ok: false, status: 403, code: 'NOT_ALLOWED', message: 'Operador não autorizado.' };
+export const DEV_OPERATOR = 'dev@localhost';
+const MIN_SESSION_SECRET_LENGTH = 32;
+
+/** Login de usuários de conta (SaaS): desligado por padrão. Desligar também nega as sessões de conta já emitidas. */
+export function customerLoginEnabled(env: AuthEnv): boolean {
+  return env.GMN_SAAS_CUSTOMER_LOGIN?.trim() === '1';
+}
+
+/**
+ * Segredo de assinatura: `GMN_SESSION_SECRET`. Com o login de contas ligado ele é obrigatório (ausente ou curto = ninguém entra); com o
+ * login desligado, a falta dele mantém a derivação da chave de serviço, que já existe só no servidor.
+ */
 export function sessionSecretFrom(env: AuthEnv): string {
-  return env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
+  const own = env.GMN_SESSION_SECRET?.trim() ?? '';
+  if (own.length >= MIN_SESSION_SECRET_LENGTH) return own;
+  return customerLoginEnabled(env) ? '' : env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
 }
 
 export function parseOperatorAllowlist(env: AuthEnv): readonly string[] {
@@ -119,13 +140,10 @@ export function crossOriginViolation(request: Request): boolean {
   return fetchSite === 'cross-site';
 }
 
-export async function authorizeRequest(
-  request: Request,
-  env: AuthEnv = process.env,
-  now: number = Date.now()
-): Promise<AccessDecision> {
+/** Autentica a requisição (origem, configuração, cookie). NÃO autoriza: quem chama decide o que essa identidade pode fazer. */
+export async function readSession(request: Request, env: AuthEnv = process.env, now: number = Date.now()): Promise<SessionDecision> {
   const host = request.headers.get('host');
-  if (devBypassActive(env, host)) return { ok: true, operator: 'dev@localhost', via: 'DEV_BYPASS' };
+  if (devBypassActive(env, host)) return { ok: true, via: 'DEV_BYPASS' };
 
   if (crossOriginViolation(request)) {
     return { ok: false, status: 403, code: 'CROSS_ORIGIN', message: 'Origem da requisição não permitida.' };
@@ -145,11 +163,17 @@ export async function authorizeRequest(
   if (!token) return { ok: false, status: 401, code: 'NO_SESSION', message: 'Autenticação necessária.' };
 
   const session = await verifySessionToken(token, secret, now);
-  if (!session) return { ok: false, status: 401, code: 'INVALID_SESSION', message: 'Sessão inválida ou expirada.' };
+  if (!session || (session.k === 'C' && !customerLoginEnabled(env))) return INVALID_SESSION;
+  return { ok: true, via: 'SESSION', session };
+}
 
-  // A lista é reavaliada a cada requisição: remover um e-mail revoga o acesso imediatamente.
-  if (!isOperatorAllowed(session.e, env)) {
-    return { ok: false, status: 403, code: 'NOT_ALLOWED', message: 'Operador não autorizado.' };
-  }
+/** Só o operador passa. A lista é reavaliada a cada requisição: remover um e-mail revoga o acesso imediatamente. */
+export async function authorizeRequest(request: Request, env: AuthEnv = process.env, now: number = Date.now()): Promise<AccessDecision> {
+  const decision = await readSession(request, env, now);
+  if (!decision.ok) return decision;
+  if (decision.via === 'DEV_BYPASS') return { ok: true, operator: DEV_OPERATOR, via: 'DEV_BYPASS' };
+  const { session } = decision;
+  // o `k` vem do próprio cookie: sozinho nunca basta, a lista é que decide
+  if (session.k !== 'A' || !isOperatorAllowed(session.e, env)) return NOT_ALLOWED;
   return { ok: true, operator: session.e, via: 'SESSION' };
 }

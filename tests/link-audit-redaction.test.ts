@@ -11,7 +11,8 @@ import { validateEvidence } from '../src/lib/link-audit/evidence';
 import { parseGoogleMapsLink } from '../src/lib/link-audit/maps-link';
 import { isSanitizedUrl, MAX_OUTPUT_STRING_LENGTH, redactFreeText, redactUrlsInText, safeFailureReason, sanitizeForOutput, sanitizeUrl } from '../src/lib/link-audit/url-redaction';
 import { redactSecrets } from '../src/lib/redact';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 
 /* Identificadores, tokens e chaves FICTÍCIOS. */
 const FID = '0x935ef1a2b3c4d5e6:0x1234567890abcdef';
@@ -172,7 +173,7 @@ test('API e tela: tokens do link não voltam na resposta da análise, da confirm
   env.SUPABASE_SERVICE_ROLE_KEY = SECRET;
   env.GMN_OPERATOR_EMAILS = 'ana@empresa.com';
   delete env.GMN_AUTH_DISABLED;
-  const cookie = `${SESSION_COOKIE}=${await createSessionToken('ana@empresa.com', SECRET)}`;
+  const cookie = `${SESSION_COOKIE}=${await operatorToken('ana@empresa.com', SECRET)}`;
   const send = (path: string, body: unknown) =>
     new Request(`http://app.local${path}`, { method: 'POST', headers: { host: 'app.local', 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
 
@@ -201,7 +202,7 @@ test('API e tela: tokens do link não voltam na resposta da análise, da confirm
 test('rotas: falha inesperada devolve resposta genérica, sem mensagem interna nem o link', async () => {
   env.SUPABASE_SERVICE_ROLE_KEY = SECRET;
   env.GMN_OPERATOR_EMAILS = 'ana@empresa.com';
-  const cookie = `${SESSION_COOKIE}=${await createSessionToken('ana@empresa.com', SECRET)}`;
+  const cookie = `${SESSION_COOKIE}=${await operatorToken('ana@empresa.com', SECRET)}`;
   // Corpo cujo leitor falha no meio do fluxo (erro inesperado de infraestrutura).
   const broken = new ReadableStream<Uint8Array>({
     pull(controller) {

@@ -11,7 +11,8 @@ import * as detailModule from '../src/app/api/link-audit/evidence/[auditId]/rout
 import * as versionsModule from '../src/app/api/link-audit/evidence/[auditId]/versions/route';
 import { writeCapture } from '../src/lib/link-audit-evidence/store';
 import { middleware } from '../src/middleware';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { NextRequest } from 'next/server';
 import { AUDIT, captureInput, registerCleanup, SENTINEL, tmpDir, writeFull } from './helpers/link-audit-evidence-fixtures';
 
@@ -32,7 +33,7 @@ function setEnv(base: string | undefined, operators = operatorList()): void {
   else env.GMN_LINK_AUDIT_EVIDENCE_DIR = base;
 }
 
-const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 
 function req(url: string, cookieValue?: string | null, method = 'GET'): Request {
   const headers: Record<string, string> = { host: 'app.local' };

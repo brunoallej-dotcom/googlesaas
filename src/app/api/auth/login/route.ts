@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { crossOriginViolation, resolveClientAddress, isOperatorAllowed, parseOperatorAllowlist, sessionSecretFrom, shouldUseSecureCookie } from '@/lib/auth/guard';
-import { loginDependencies } from '@/lib/auth/login-deps';
+import { crossOriginViolation, resolveClientAddress, parseOperatorAllowlist, sessionSecretFrom, shouldUseSecureCookie } from '@/lib/auth/guard';
+import { authenticate } from '@/lib/auth/login';
 import { buildSessionCookie, createSessionToken } from '@/lib/auth/session';
 import { StructuredLogger } from '@/lib/logger';
 import { SlidingWindowLimiter } from '@/lib/rate-limit';
@@ -11,7 +11,8 @@ const Schema = z.object({
   password: z.string().min(1).max(256),
 });
 
-// 5 tentativas por e-mail+origem, 20 por origem e 15 por e-mail da lista (qualquer origem), a cada 15 minutos.
+// 5 tentativas por e-mail+origem, 20 por origem e 15 por e-mail (qualquer origem), a cada 15 minutos. O limite por e-mail vale para
+// QUALQUER e-mail: se valesse só para os cadastrados, o 429 revelaria quem tem acesso. Os mapas têm tamanho máximo (rate-limit.ts).
 const perAccount = new SlidingWindowLimiter(5, 15 * 60_000);
 const perAddress = new SlidingWindowLimiter(20, 15 * 60_000);
 const perEmail = new SlidingWindowLimiter(15, 15 * 60_000);
@@ -40,30 +41,31 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const client = resolveClientAddress(request.headers);
   const address = client.address;
-  const byAddress = client.shared ? perSharedAddress.consume('shared') : perAddress.consume(address);
-  const byAccount = perAccount.consume(`${address}|${email}`);
-  // limite por e-mail sem IP: só para e-mails da lista (não deixa um atacante encher o limitador com e-mails inventados)
-  const byEmail = isOperatorAllowed(email, env) ? perEmail.consume(email) : { allowed: true, retryAfterSeconds: 0 };
-  if (!byAddress.allowed || !byAccount.allowed || !byEmail.allowed) {
-    const retry = Math.max(byAddress.retryAfterSeconds, byAccount.retryAfterSeconds, byEmail.retryAfterSeconds);
+  // Para no primeiro limite atingido: uma origem já bloqueada não pode continuar gastando o limite do e-mail de outra pessoa.
+  const limits = [
+    () => (client.shared ? perSharedAddress.consume('shared') : perAddress.consume(address)),
+    () => perAccount.consume(`${address}|${email}`),
+    () => perEmail.consume(email),
+  ];
+  for (const consume of limits) {
+    const { allowed, retryAfterSeconds } = consume();
+    if (allowed) continue;
     return NextResponse.json(
       { error: 'Muitas tentativas. Aguarde antes de tentar novamente.', code: 'RATE_LIMITED' },
-      { status: 429, headers: { 'Retry-After': String(retry), 'Cache-Control': 'no-store' } }
+      { status: 429, headers: { 'Retry-After': String(retryAfterSeconds), 'Cache-Control': 'no-store' } }
     );
   }
 
-  // E-mail fora da lista: nem chega ao Supabase e a resposta é idêntica a uma senha errada.
-  const allowed = isOperatorAllowed(email, env);
-  const valid = allowed && (await loginDependencies.verify(email, password, env));
-  if (!valid) {
-    logger.warn('Tentativa de login recusada', { stage: 'auth', status: 'DENIED', allowlisted: allowed });
+  const identity = await authenticate(email, password, env);
+  if (!identity) {
+    logger.warn('Tentativa de login recusada', { stage: 'auth', status: 'DENIED' });
     return INVALID();
   }
 
   perAccount.reset(`${address}|${email}`);
-  const token = await createSessionToken(email, sessionSecretFrom(env));
+  const token = await createSessionToken(identity, sessionSecretFrom(env));
   const secure = shouldUseSecureCookie(request, env);
-  logger.info('Operador autenticado', { stage: 'auth', status: 'OK' });
+  logger.info('Login aceito', { stage: 'auth', status: 'OK', kind: identity.kind });
   const response = NextResponse.json({ ok: true }, { status: 200, headers: { 'Cache-Control': 'no-store' } });
   response.headers.append('Set-Cookie', buildSessionCookie(token, secure));
   return response;

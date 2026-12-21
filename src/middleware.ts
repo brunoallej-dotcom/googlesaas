@@ -21,6 +21,7 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   }
   if (PUBLIC_PATHS.has(pathname)) return NextResponse.next();
 
+  // Só o operador: nenhuma rota filtra por conta ainda, então o usuário de conta não passa daqui (as rotas de cliente abrem na onda S2).
   const decision = await authorizeRequest(request);
   if (decision.ok) return NextResponse.next();
 

@@ -16,7 +16,8 @@ import { GET as listRoute } from '../src/app/api/link-audit/scoring/[auditId]/re
 import * as detailModule from '../src/app/api/link-audit/scoring/[auditId]/results/[seq]/route';
 import { GET as detailRoute } from '../src/app/api/link-audit/scoring/[auditId]/results/[seq]/route';
 import { GET as previewRoute } from '../src/app/api/link-audit/scoring/[auditId]/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { seal, serialize } from '../src/lib/link-audit-storage';
 import { middleware } from '../src/middleware';
 import { hashTree, registerCleanup, tmpDir, type World } from './helpers/link-audit-decisions-fixtures';
@@ -33,7 +34,7 @@ const env = process.env as Record<string, string | undefined>;
 let operatorSeq = 0;
 const operatorList = (): string => ['ana@empresa.com', ...Array.from({ length: 400 }, (_, i) => `rs${i}@empresa.com`)].join(',');
 const nextOperator = (): string => `rs${operatorSeq++}@empresa.com`;
-const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 
 interface Dirs {
   readonly results: string;

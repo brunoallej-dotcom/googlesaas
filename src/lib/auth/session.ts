@@ -1,16 +1,37 @@
+import { isUuid } from '../uuid';
+
 /**
- * Sessão de operador: cookie assinado (HMAC-SHA-256) com Web Crypto, que funciona no middleware
- * (Edge) e no Node. Não há segredo novo: a chave é derivada da `SUPABASE_SERVICE_ROLE_KEY`, que só
- * existe no servidor. Girar essa chave encerra todas as sessões (aceitável numa ferramenta interna).
+ * Sessão: cookie assinado (HMAC-SHA-256) com Web Crypto, que funciona no middleware (Edge) e no Node. O segredo vem de
+ * `sessionSecretFrom` (guard.ts); girá-lo encerra todas as sessões. O cookie só IDENTIFICA: quem decide o acesso é o handler, que
+ * consulta a lista de operadores e o banco a cada requisição (ADR-0005).
  */
 export const SESSION_COOKIE = 'gmn_session';
 export const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const SESSION_VERSION = 1;
-const KEY_CONTEXT = 'gmn-session-v1:';
+/** `v: 1` (só operador, sem identidade de usuário) deixou de valer na onda S1 do SaaS. */
+const SESSION_VERSION = 2;
+const KEY_CONTEXT = 'gmn-session-v2:';
+
+/** `A` = operador (lista `GMN_OPERATOR_EMAILS`); `C` = usuário de conta. */
+export type SessionKind = 'A' | 'C';
+
+/** O operador não tem linha de membro: a revogação dele é sair da lista. */
+export const OPERATOR_SESSION_VERSION = 0;
+
+export interface SessionIdentity {
+  readonly userId: string;
+  readonly email: string;
+  readonly kind: SessionKind;
+  readonly sessionVersion: number;
+}
 
 export interface SessionPayload {
-  /** E-mail do operador (minúsculas). */
+  /** UUID do usuário no Supabase Auth. */
+  readonly u: string;
+  /** E-mail (minúsculas). */
   readonly e: string;
+  readonly k: SessionKind;
+  /** Versão da sessão do membro no momento do login (`organization_members.session_version`). */
+  readonly sv: number;
   readonly iat: number;
   readonly exp: number;
   readonly v: number;
@@ -43,13 +64,21 @@ async function deriveKey(secret: string): Promise<CryptoKey> {
 }
 
 export async function createSessionToken(
-  email: string,
+  identity: SessionIdentity,
   secret: string,
   now: number = Date.now(),
   ttlMs: number = SESSION_TTL_MS
 ): Promise<string> {
   if (!secret) throw new Error('Segredo de sessão ausente.');
-  const payload: SessionPayload = { e: email.trim().toLowerCase(), iat: now, exp: now + ttlMs, v: SESSION_VERSION };
+  const payload: SessionPayload = {
+    u: identity.userId,
+    e: identity.email.trim().toLowerCase(),
+    k: identity.kind,
+    sv: identity.sessionVersion,
+    iat: now,
+    exp: now + ttlMs,
+    v: SESSION_VERSION,
+  };
   const body = toBase64Url(encoder.encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign('HMAC', await deriveKey(secret), encoder.encode(body));
   return `${body}.${toBase64Url(new Uint8Array(signature))}`;
@@ -76,7 +105,11 @@ export async function verifySessionToken(
     const payload = JSON.parse(new TextDecoder().decode(bodyBytes)) as Partial<SessionPayload>;
     if (
       payload.v !== SESSION_VERSION ||
+      typeof payload.u !== 'string' ||
+      !isUuid(payload.u) ||
       typeof payload.e !== 'string' ||
+      (payload.k !== 'A' && payload.k !== 'C') ||
+      !Number.isInteger(payload.sv) ||
       typeof payload.iat !== 'number' ||
       typeof payload.exp !== 'number' ||
       payload.exp <= now ||

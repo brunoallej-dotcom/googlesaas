@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { NextRequest } from 'next/server';
 import { middleware } from '../src/middleware';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { OPERATOR_USER_ID, operatorToken } from './helpers/session-tokens';
 
 const SECRET = 'service-role-key-de-teste-0123456789';
 const set = (): void => {
@@ -28,7 +29,7 @@ test('rotas de login ficam abertas; com sessão válida tudo passa', async () =>
   set();
   assert.notEqual((await call('/login')).status, 401);
   assert.equal((await call('/api/auth/login', {}, 'POST')).headers.get('x-middleware-next'), '1');
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   const response = await call('/audits/empresa-859b4021.pdf', { cookie: `${SESSION_COOKIE}=${token}` });
   assert.equal(response.headers.get('x-middleware-next'), '1');
 });
@@ -73,7 +74,7 @@ test('rotas de API recusam requisições sem sessão mesmo se o middleware for c
 test('com sessão, IDs que não são UUID são recusados (400) antes de qualquer leitura', async () => {
   set();
   const { GET: pdf } = await import('../src/app/api/audit/[id]/pdf/route');
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   const request = new Request('http://app.local/api/audit/x/pdf', { headers: { host: 'app.local', cookie: `${SESSION_COOKIE}=${token}` } });
   const response = await pdf(request, { params: Promise.resolve({ id: '../../etc/passwd' }) });
   assert.equal(response.status, 400);
@@ -86,7 +87,7 @@ test('login: só entra quem está na lista E tem senha válida; resposta idênti
   const calls: string[] = [];
   loginDependencies.verify = async (email, password) => {
     calls.push(email);
-    return password === 'senha-correta';
+    return password === 'senha-correta' ? { userId: OPERATOR_USER_ID, email } : null;
   };
   const send = (email: string, password: string, address = '10.0.0.1') =>
     login(new Request('http://app.local/api/auth/login', { method: 'POST', headers: { host: 'app.local', 'content-type': 'application/json', 'x-forwarded-for': address }, body: JSON.stringify({ email, password }) }));
@@ -96,7 +97,7 @@ test('login: só entra quem está na lista E tem senha válida; resposta idênti
   assert.equal(outsider.status, 401);
   assert.equal(wrong.status, 401);
   assert.deepEqual(await outsider.json(), await wrong.json());
-  assert.deepEqual(calls, ['ana@empresa.com'], 'e-mail fora da lista nem chega ao Supabase');
+  assert.deepEqual(calls, ['intruso@x.com', 'ana@empresa.com'], 'mesma verificação para todos: o tempo de resposta não revela quem está na lista');
 
   const ok = await send('ANA@empresa.com', 'senha-correta', '10.0.0.2');
   assert.equal(ok.status, 200);
@@ -145,7 +146,7 @@ test('cookie de sessão com "%" malformado: 401 (nunca erro 500), na rota e no m
   const response = await completed(new Request('http://app.local/api/audit/completed?keyword=ab&placeIds=x', { headers: { host: 'app.local', cookie: bad } }));
   assert.equal(response.status, 401);
   // outros cookies ao lado continuam sendo lidos normalmente
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   assert.equal((await call('/api/audit/completed', { cookie: `outro=%ZZ; ${SESSION_COOKIE}=${token}` })).headers.get('x-middleware-next'), '1');
 });
 
@@ -171,7 +172,7 @@ test('deploy: /api/system/client-address exige sessão e mostra o IP real (últi
   assert.equal(anonymous.status, 401);
   assert.equal((await call('/api/system/client-address')).status, 401, 'o middleware também fecha a rota');
 
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   const response = await GET(
     new Request('http://app.local/api/system/client-address', {
       headers: { host: 'app.local', cookie: `${SESSION_COOKIE}=${token}`, 'x-real-ip': '1.2.3.4', 'x-forwarded-for': '6.6.6.6, 203.0.113.9', 'x-forwarded-proto': 'https' },
@@ -186,7 +187,7 @@ test('deploy: limite de login por endereço só vale para IP público; IP privad
   set();
   const { POST: login } = await import('../src/app/api/auth/login/route');
   const { loginDependencies } = await import('../src/lib/auth/login-deps');
-  loginDependencies.verify = async () => false;
+  loginDependencies.verify = async () => null;
   const send = (email: string, headers: Record<string, string>) =>
     login(new Request('http://app.local/api/auth/login', { method: 'POST', headers: { host: 'app.local', 'content-type': 'application/json', ...headers }, body: JSON.stringify({ email, password: 'x' }) }));
   // IP público: o 21º e-mail diferente do mesmo IP é limitado (20 por endereço)

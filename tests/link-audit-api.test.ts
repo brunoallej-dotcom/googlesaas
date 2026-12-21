@@ -10,7 +10,8 @@ import { NextRequest } from 'next/server';
 import { POST as confirmRoute } from '../src/app/api/link-audit/confirm/route';
 import { POST as parseRoute } from '../src/app/api/link-audit/parse/route';
 import { middleware } from '../src/middleware';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 
 /* Links e identificadores FICTÍCIOS. Nenhuma rede, nenhum disco. */
 const SECRET = 'service-role-key-de-teste-0123456789';
@@ -32,7 +33,7 @@ function setEnv(): void {
 }
 
 async function cookieFor(email: string): Promise<string> {
-  return `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+  return `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 }
 
 interface PostOptions {

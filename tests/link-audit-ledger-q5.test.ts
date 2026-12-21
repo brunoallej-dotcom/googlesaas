@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import test from 'node:test';
 import { GET as listRoute } from '../src/app/api/link-audit/decisions/[auditId]/route';
 import { POST as ledgerRoute } from '../src/app/api/link-audit/decisions/[auditId]/ledger/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { LEDGER_NOT_REQUIRED } from '../src/lib/link-audit-decisions/ledger-port';
 import { LEDGER_KIND, LEDGER_SCHEMA_VERSION, ledgerRecordSchema, type LedgerDraft } from '../src/lib/link-audit-ledger';
 import { seal, serialize } from '../src/lib/link-audit-storage';
@@ -80,7 +81,7 @@ test('Q5 (rota): nenhum cabeçalho, parâmetro ou segundo operador "aprova" — 
   env.GMN_LINK_AUDIT_RESULTS_DIR = e.base;
   env.GMN_LINK_AUDIT_RESULTS_ANCHOR_DIR = e.anchors;
   applyLedgerEnv(env, w);
-  const cookie = async (who: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(who, SECRET)}`;
+  const cookie = async (who: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(who, SECRET)}`;
   const before = trees(w);
   const ctx = { params: Promise.resolve({ auditId: w.auditId }) };
   for (const who of ['ana@empresa.com', 'bia@empresa.com', 'admin@empresa.com', 'root@empresa.com']) {

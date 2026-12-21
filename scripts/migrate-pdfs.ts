@@ -19,6 +19,7 @@
  * NÃO existe nenhuma operação de exclusão neste programa. O manifest.json do backup nunca é
  * reescrito: o que foi aplicado fica em applied.json ao lado.
  */
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -193,9 +194,10 @@ async function main(): Promise<void> {
       process.env.SUPABASE_PRIVATE_AUDIT_BUCKET = bucket; // só no ambiente deste processo; .env.local não é tocado
       const { resolvePdfWithFallbacks } = await import('@/lib/pdf/download-chain');
       const { gmnRepository } = await import('@/lib/supabase');
-      const { createSessionToken, SESSION_COOKIE } = await import('@/lib/auth/session');
+      const { createSessionToken, OPERATOR_SESSION_VERSION, SESSION_COOKIE } = await import('@/lib/auth/session');
+      const { sessionSecretFrom } = await import('@/lib/auth/guard');
       const operator = (process.env.GMN_OPERATOR_EMAILS ?? '').split(/[,;\s]+/)[0] ?? '';
-      const token = await createSessionToken(operator, process.env.SUPABASE_SERVICE_ROLE_KEY ?? '');
+      const token = await createSessionToken({ userId: randomUUID(), email: operator, kind: 'A', sessionVersion: OPERATOR_SESSION_VERSION }, sessionSecretFrom(process.env));
       const { GET } = await import('@/app/api/audit/[id]/pdf/route');
       const emptyDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-g1-vazio-'));
       for (const item of inventory.items) {

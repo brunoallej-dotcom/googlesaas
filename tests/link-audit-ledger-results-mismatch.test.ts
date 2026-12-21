@@ -7,7 +7,8 @@ import { POST as ledgerRoute } from '../src/app/api/link-audit/decisions/[auditI
 import { POST as revokeRoute } from '../src/app/api/link-audit/decisions/[auditId]/revocations/route';
 import { POST as finalizeRoute } from '../src/app/api/link-audit/scoring/[auditId]/finalize/route';
 import { GET as previewRoute } from '../src/app/api/link-audit/scoring/[auditId]/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { nodeFsOps } from '../src/lib/link-audit/snapshot-store';
 import { ANA, anchorPath, BIA, clock, entryPath, hashTree, must, rec, registerCleanup } from './helpers/link-audit-decisions-fixtures';
 import { errno, faulty } from './helpers/link-audit-evidence-fixtures';
@@ -167,7 +168,7 @@ test('M29 (API das decisões, prévia e finalização pelas ROTAS reais): GET, P
   applyLedgerEnv(env, w);
   await proveEvidenceForRoutes(env, w);
   let n = 0;
-  const fresh = async (): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(`m29op${n++}@empresa.com`, SECRET)}`;
+  const fresh = async (): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(`m29op${n++}@empresa.com`, SECRET)}`;
   const ctx = (auditId: string) => ({ params: Promise.resolve({ auditId }) });
   const req = (url: string, cookie: string, method = 'GET', body?: unknown): Request =>
     new Request(`http://app.local${url}`, { method, headers: { host: 'app.local', cookie, ...(body !== undefined ? { 'content-type': 'application/json', origin: 'http://app.local' } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });

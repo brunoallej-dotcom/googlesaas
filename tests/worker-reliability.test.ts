@@ -151,14 +151,15 @@ test('retomada só existe com o Campo de Batalha completo gravado (senão seria 
 test('rota resume: auditoria FALHA sem dados gravados responde 409 NOTHING_TO_RESUME e não enfileira nada', async () => {
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-key-de-teste-0123456789';
   process.env.GMN_OPERATOR_EMAILS = 'ana@empresa.com';
-  const { createSessionToken, SESSION_COOKIE } = await import('../src/lib/auth/session');
+  const { SESSION_COOKIE } = await import('../src/lib/auth/session');
+  const { operatorToken } = await import('./helpers/session-tokens');
   const { gmnRepository } = await import('../src/lib/supabase');
   const { POST } = await import('../src/app/api/audit/[id]/resume/route');
   const id = '00000000-0000-4000-8000-0000000000f1';
   const original = gmnRepository.getAuditState;
   gmnRepository.getAuditState = async () => ({ auditId: id, status: 'FAILED', progressPercent: 5, currentAgent: 'MAESTRO', errorMessage: 'Invalid URL' });
   // Redis não pode ser tocado: a recusa acontece antes
-  const token = await createSessionToken('ana@empresa.com', process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const token = await operatorToken('ana@empresa.com', process.env.SUPABASE_SERVICE_ROLE_KEY);
   try {
     // ensureRedisReady é chamado antes na rota; sem Redis a resposta seria 503. Garantimos a ordem:
     const response = await POST(

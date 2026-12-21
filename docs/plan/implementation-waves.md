@@ -844,7 +844,7 @@ Motivos:
 | Onda | Entrega | Depende de | Paralela com | Tamanho estimado* | Status |
 |---|---|---|---|---|---|
 | S0 | Fundação documental: spec, ADR-0005, modelo de ameaças, este plano, índices; `CLAUDE.md` e `NOTES.md` deixam de dizer "não é SaaS" | — | — | 1 PR, docs | ✅ aprovada em 21/12/2026 (PR #93) |
-| S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 | S6 | 2 PRs, 3 a 5 h | 🟡 S1a (migração `005`, proposta e testada em banco descartável; não aplicada); falta a S1b (sessão, guardas e login) |
+| S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 | S6 | 2 PRs, 3 a 5 h | 🟡 S1a (migração `005`, proposta e testada em banco descartável; não aplicada); S1b (cookie `v2`, `requireTenant`, login uniforme, revogação) em revisão |
 | S2 | Isolamento dos dados: migração `006` (`organization_id` e chaves estrangeiras compostas), repositório exige `TenantScope`, cache em memória fora da leitura, rotas de cliente com `no-store`, PDFs por conta, trava e dedupe por conta, Worker que reconstrói o job do banco, teste de varredura (MT-11) | S1 | S3 (parte do banco) | 4 PRs (S2a banco, cache e prospecção; S2b auditoria, fila e Worker; S2c PDFs; S2d varredura e fechamento), 6 a 10 h | ⬜ |
 | S3 | Cotas com teto rígido: `usage_events`, `reserve_usage` atômica, `start_audit` (auditoria e reserva na mesma transação), reserva **antes de cada chamada paga** no Worker, liquidação e estorno, varredura de reservas órfãs, DataForSEO desligado no modo SaaS, limites por conta | S1; encaixa no enqueue da S2b | S2a | 3 PRs, 5 a 8 h | ⬜ |
 | S4 | Console do operador: criar conta e usuário, senha de uso único, limites, bloquear e desbloquear, consumo e alertas | S1 e S3 | S5 | 2 PRs, 3 a 5 h | ⬜ |
@@ -861,6 +861,9 @@ Ordem prática: S0 → S1 → {S2 ∥ S3} → {S4 ∥ S5} → S7, com a S6 em pa
 
 - **Escopo**: spec §5.1 (tabelas `organizations`, `organization_members`, `organization_quotas`, `usage_events`), §5.2.
 - **Critérios de aceite**: MT-04, MT-05 (requisições), MT-12, MT-14 (`005`), MT-15, MT-18.
+- **Para as próximas ondas** (revisão da S1b): S5, trocar a senha primeiro no Supabase Auth e só depois gravar `must_change_password` (é o que
+  revoga as sessões); S7, medir na homologação o tempo das recusas do login e o limite de tentativas do Supabase Auth, que agora recebe
+  também e-mails fora da lista, e incluir `GMN_SESSION_SECRET` e `GMN_SAAS_CUSTOMER_LOGIN` nas variáveis aceitas pelo deploy.
 - **Testes**: `tests/saas-session.test.ts`, `tests/saas-guards.test.ts`, `tests/saas-migration-005.test.ts` (esquema em cópia local, sem rede).
 - **Fora**: dados de campanhas e auditorias (S2).
 - **Goal command**: `/goal npm test && npm run typecheck, stop after 3 tries`

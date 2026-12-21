@@ -4,7 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { authorizeRequest, clientAddressFrom, devBypassActive, isLoopbackHost, isSharedAddress, parseOperatorAllowlist, resolveClientAddress, shouldUseSecureCookie } from '../src/lib/auth/guard';
 import { safeNextPath } from '../src/lib/auth/safe-next';
-import { buildSessionCookie, createSessionToken, readCookie, SESSION_COOKIE, verifySessionToken } from '../src/lib/auth/session';
+import { buildSessionCookie, readCookie, SESSION_COOKIE, verifySessionToken } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { redactSecrets, redactValue } from '../src/lib/redact';
 import { SlidingWindowLimiter } from '../src/lib/rate-limit';
 import { classifyError, GmnError } from '../src/lib/errors';
@@ -18,7 +19,7 @@ const req = (headers: Record<string, string> = {}, method = 'GET') =>
 
 test('sessão: assinatura válida, adulteração, expiração e segredo errado', async () => {
   const now = 1_000_000;
-  const token = await createSessionToken('Ana@Empresa.com', SECRET, now);
+  const token = await operatorToken('Ana@Empresa.com', SECRET, now);
   assert.equal((await verifySessionToken(token, SECRET, now + 1000))?.e, 'ana@empresa.com');
   assert.equal(await verifySessionToken(token, 'outro-segredo', now + 1000), null);
   assert.equal(await verifySessionToken(token, SECRET, now + 13 * 3600_000), null);
@@ -39,11 +40,11 @@ test('guarda: sem cookie, cookie inválido, operador fora da lista e operador v�
   const bad = await authorizeRequest(req({ cookie: `${SESSION_COOKIE}=abc.def` }), ENV);
   assert.equal(!bad.ok && bad.code, 'INVALID_SESSION');
 
-  const outsider = await createSessionToken('intruso@x.com', SECRET);
+  const outsider = await operatorToken('intruso@x.com', SECRET);
   const denied = await authorizeRequest(req({ cookie: `${SESSION_COOKIE}=${outsider}` }), ENV);
   assert.equal(!denied.ok && denied.status, 403);
 
-  const good = await createSessionToken('ana@empresa.com', SECRET);
+  const good = await operatorToken('ana@empresa.com', SECRET);
   const ok = await authorizeRequest(req({ cookie: `${SESSION_COOKIE}=${good}` }), ENV);
   assert.equal(ok.ok && ok.operator, 'ana@empresa.com');
 
@@ -53,7 +54,7 @@ test('guarda: sem cookie, cookie inválido, operador fora da lista e operador v�
 });
 
 test('guarda falha fechada sem segredo ou sem lista, mesmo com cookie', async () => {
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   const headers = { cookie: `${SESSION_COOKIE}=${token}` };
   const noList = await authorizeRequest(req(headers), { SUPABASE_SERVICE_ROLE_KEY: SECRET, NODE_ENV: 'production' });
   assert.equal(!noList.ok && noList.code, 'AUTH_NOT_CONFIGURED');
@@ -79,7 +80,7 @@ test('bypass de desenvolvimento só com flag + development + loopback', async ()
 });
 
 test('POST de outra origem é recusado mesmo com sessão válida', async () => {
-  const token = await createSessionToken('ana@empresa.com', SECRET);
+  const token = await operatorToken('ana@empresa.com', SECRET);
   const cookie = `${SESSION_COOKIE}=${token}`;
   const cross = await authorizeRequest(req({ cookie, origin: 'https://evil.example' }, 'POST'), ENV);
   assert.equal(!cross.ok && cross.code, 'CROSS_ORIGIN');

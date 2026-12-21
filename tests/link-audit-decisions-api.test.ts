@@ -12,7 +12,8 @@ import * as decisionsModule from '../src/app/api/link-audit/decisions/[auditId]/
 import * as revocationsModule from '../src/app/api/link-audit/decisions/[auditId]/revocations/route';
 import { GET as listRoute, POST as createRoute } from '../src/app/api/link-audit/decisions/[auditId]/route';
 import { POST as revokeRoute } from '../src/app/api/link-audit/decisions/[auditId]/revocations/route';
-import { createSessionToken, SESSION_COOKIE } from '../src/lib/auth/session';
+import { SESSION_COOKIE } from '../src/lib/auth/session';
+import { operatorToken } from './helpers/session-tokens';
 import { middleware } from '../src/middleware';
 import { nodeFsOps } from '../src/lib/link-audit/snapshot-store';
 import { seal, serialize } from '../src/lib/link-audit-storage';
@@ -33,7 +34,7 @@ const env = process.env as Record<string, string | undefined>;
 let operatorSeq = 0;
 const operatorList = (): string => ['ana@empresa.com', ...Array.from({ length: 400 }, (_, i) => `op${i}@empresa.com`)].join(',');
 const nextOperator = (): string => `op${operatorSeq++}@empresa.com`;
-const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await createSessionToken(email, SECRET)}`;
+const cookie = async (email: string): Promise<string> => `${SESSION_COOKIE}=${await operatorToken(email, SECRET)}`;
 
 /** Pastas da TESTEMUNHA (resultados e recibos dos resultados): obrigatórias; sem elas o histórico é NÃO RESOLVIDO (falha fechada). */
 let witnessDirs = resultsEnv();

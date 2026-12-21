@@ -18,6 +18,6 @@ export async function requireOperator(request: Request): Promise<NextResponse | 
   );
 }
 
-export function isErrorResponse(value: NextResponse | OperatorContext): value is NextResponse {
+export function isErrorResponse<Context>(value: NextResponse | Context): value is NextResponse {
   return value instanceof NextResponse;
 }
