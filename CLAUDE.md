@@ -7,7 +7,7 @@
 > automatically from `~/.claude/bootstrap/GLOBAL.md`.
 > This file only lists what is project-specific or overrides the global.
 
-Internal tool (not a SaaS) for Google Business Profile prospecting, multi-agent
+Internal tool today, becoming a multi-tenant SaaS (spec `docs/specs/saas-multi-tenant-v1.md`, approved 2026-12-21; waves S1–S7 in `docs/plan/implementation-waves.md`) for Google Business Profile prospecting, multi-agent
 audits ("Maestro"), geographic intelligence (7x7 grid) and "link audit" (Phase 6).
 Living project memory — status, waves, hard rules — is in `NOTES.md`; read it first.
 
