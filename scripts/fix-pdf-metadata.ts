@@ -27,21 +27,23 @@ async function main(): Promise<void> {
   const { sha256, baseName } = await import('@/lib/pdf/migration');
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error('Supabase não configurado.');
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const { organizationId } = await operationsScope();
 
   const port: import('@/lib/pdf/metadata-fix').MetadataPort = {
     async read(id) {
-      const { data, error } = await supabase.from('gmn_audits').select('diagrammer_payload, updated_at').eq('id', id).maybeSingle();
+      const { data, error } = await supabase.from('gmn_audits').select('diagrammer_payload, updated_at').eq('organization_id', organizationId).eq('id', id).maybeSingle();
       if (error) throw new Error(`Falha ao ler ${id}: ${error.message}`);
       return data ? { diagrammer_payload: data.diagrammer_payload as Record<string, unknown> | null, updated_at: String(data.updated_at) } : null;
     },
     async update(id, payload, expectedUpdatedAt) {
-      const { data, error } = await supabase.from('gmn_audits').update({ diagrammer_payload: payload }).eq('id', id).eq('updated_at', expectedUpdatedAt).select('id');
+      const { data, error } = await supabase.from('gmn_audits').update({ diagrammer_payload: payload }).eq('organization_id', organizationId).eq('id', id).eq('updated_at', expectedUpdatedAt).select('id');
       if (error) throw new Error(`Falha ao atualizar ${id}: ${error.message}`);
       return (data ?? []).length === 1;
     },
   };
   const readTable = async (table: string): Promise<Record<string, unknown>[]> => {
-    const { data, error } = await supabase.from(table).select('*').order('id', { ascending: true }).limit(5000);
+    const { data, error } = await supabase.from(table).select('*').eq('organization_id', organizationId).order('id', { ascending: true }).limit(5000);
     if (error) throw new Error(`Falha ao ler ${table}: ${error.message}`);
     return (data ?? []) as Record<string, unknown>[];
   };

@@ -9,6 +9,7 @@ import type {
   StrategistOutput,
   VitrineMetrics,
 } from '@/types/gmn';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
 import { StructuredLogger } from '@/lib/logger';
 import { gmnRepository, getSupabaseAdmin } from '@/lib/supabase';
 import { buildReportModel } from '@/lib/pdf/report-model';
@@ -30,6 +31,7 @@ export class DiagrammerAgent {
   private readonly logger = new StructuredLogger('DIAGRAMMER');
 
   public async compileAuditPdf(params: {
+    readonly scope: TenantScope;
     readonly auditId: string;
     readonly lead: FrontierLead;
     readonly reputation: ReputationMetrics;
@@ -50,7 +52,7 @@ export class DiagrammerAgent {
     });
 
     // Cidade/UF/nicho vêm da campanha (o lead não os traz). Sem campanha, o relatório usa o endereço.
-    const campaign = await gmnRepository.getCampaignSummary(lead.campaignId).catch(() => null);
+    const campaign = await gmnRepository.getCampaignSummary(params.scope, lead.campaignId).catch(() => null);
 
     const model = buildReportModel({
       source: { auditId, lead, reputation, vitrine, battlefield, rivals, judge, strategist },
@@ -71,7 +73,7 @@ export class DiagrammerAgent {
     const pdfFileName = buildPdfFileName(lead.businessName, auditId);
     const persisted = await persistReportPdf(
       // `GMN_PDF_OUTPUT_DIR` (opcional) redireciona a gravação; o padrão é a pasta privada `.data/audits`.
-      { auditId, pdfFileName, buffer: rendered.buffer, ...(process.env.GMN_PDF_OUTPUT_DIR?.trim() ? { outputDir: process.env.GMN_PDF_OUTPUT_DIR.trim() } : {}) },
+      { scope: params.scope, auditId, pdfFileName, buffer: rendered.buffer, ...(process.env.GMN_PDF_OUTPUT_DIR?.trim() ? { outputDir: process.env.GMN_PDF_OUTPUT_DIR.trim() } : {}) },
       // Cópia durável só em bucket PRIVADO e opcional; nada vai ao bucket público.
       { supabase: getSupabaseAdmin(), bucket: process.env.SUPABASE_PRIVATE_AUDIT_BUCKET ?? null }
     );

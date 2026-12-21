@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { invalidIdResponse, isUuid } from '@/lib/api-limits';
-import { isErrorResponse, requireOperator } from '@/lib/auth/require-operator';
+import { invalidIdResponse, isUuid, NO_STORE } from '@/lib/api-limits';
+import { isErrorResponse } from '@/lib/auth/require-operator';
+import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 import { deriveAuditPhase, hasReusableBattlefield, staleMinutesFromEnv } from '@/lib/audit-liveness';
 import { gmnRepository } from '@/lib/supabase';
@@ -11,14 +12,14 @@ export async function GET(
   request: Request,
   context: { readonly params: Promise<{ readonly id: string }> }
 ): Promise<NextResponse> {
-  const access = await requireOperator(request);
+  const access = await requireTenant(request);
   if (isErrorResponse(access)) return access;
   const { id } = await context.params;
   if (!isUuid(id)) return invalidIdResponse();
   try {
-    const state = await gmnRepository.getAuditState(id);
+    const state = await gmnRepository.getAuditState(access.scope, id);
     if (!state) {
-      return NextResponse.json({ error: 'Auditoria não localizada.', code: 'NOT_FOUND' }, { status: 404 });
+      return NextResponse.json({ error: 'Auditoria não localizada.', code: 'NOT_FOUND' }, { status: 404, headers: NO_STORE });
     }
     const terminal = state.status === 'COMPLETED' || state.status === 'FAILED';
     // Redis só é consultado para auditorias em andamento; qualquer falha vira "Worker desconhecido".
@@ -39,7 +40,7 @@ export async function GET(
         workerAlive: signal ? signal.workerAlive : null,
         redisReachable: signal ? signal.redisReachable : null,
       },
-      { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      { status: 200, headers: NO_STORE }
     );
   } catch (error: unknown) {
     return apiFailure(error, { route: 'GET /api/audit/[id]/status', auditId: id });

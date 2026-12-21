@@ -52,9 +52,12 @@ async function main(): Promise<void> {
   const { renderReportPdf } = await import('@/lib/pdf/report-renderer');
   const { detectProviderEnvironment, reportSourceFromAuditState } = await import('@/lib/pdf/report-source');
 
-  const audit = await gmnRepository.getAuditForReport(auditId);
-  if (!audit) throw new Error(`Auditoria ${auditId} não encontrada (ou Supabase não configurado).`);
-  const lead = await gmnRepository.getLeadById(audit.leadId);
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const scope = await operationsScope(); // só auditorias da conta interna
+
+  const audit = await gmnRepository.getAuditForReport(scope, auditId);
+  if (!audit) throw new Error(`Auditoria ${auditId} não encontrada na conta interna.`);
+  const lead = await gmnRepository.getLeadById(scope, audit.leadId);
   if (!lead) throw new Error(`Lead ${audit.leadId} da auditoria não encontrado.`);
 
   const result = reportSourceFromAuditState(audit.state, lead);
@@ -82,7 +85,7 @@ async function main(): Promise<void> {
     console.log('  (ficha do Juiz e plano REAVALIADOS para este PDF; a auditoria gravada não foi alterada)');
   }
 
-  const campaign = await gmnRepository.getCampaignSummary(lead.campaignId);
+  const campaign = await gmnRepository.getCampaignSummary(scope, lead.campaignId);
   const model = buildReportModel({
     source,
     campaign,
@@ -104,10 +107,10 @@ async function main(): Promise<void> {
 
   if (store) {
     const persisted = await persistReportPdf(
-      { auditId, pdfFileName, buffer: rendered.buffer },
+      { scope, auditId, pdfFileName, buffer: rendered.buffer },
       { supabase: getSupabaseAdmin(), bucket: process.env.SUPABASE_PRIVATE_AUDIT_BUCKET ?? null }
     );
-    await gmnRepository.saveRegeneratedPdf(auditId, {
+    await gmnRepository.saveRegeneratedPdf(scope, auditId, {
       auditId,
       pdfFileName: persisted.fileName,
       pdfStoragePath: persisted.localPath,

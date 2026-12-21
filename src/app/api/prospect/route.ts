@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { headProspectorAgent } from '@/agents/head-prospector';
-import { limitProspect } from '@/lib/api-limits';
-import { isErrorResponse, requireOperator } from '@/lib/auth/require-operator';
+import { limitProspect, NO_STORE } from '@/lib/api-limits';
+import { isErrorResponse } from '@/lib/auth/require-operator';
+import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 
 const ProspectRequestSchema = z.object({
@@ -24,7 +25,7 @@ const ProspectRequestSchema = z.object({
  * Status de WhatsApp e Presença de Site Próprio.
  */
 export async function POST(request: Request): Promise<NextResponse> {
-  const access = await requireOperator(request);
+  const access = await requireTenant(request);
   if (isErrorResponse(access)) return access;
   try {
     const rawBody: unknown = await request.json().catch(() => null);
@@ -36,15 +37,15 @@ export async function POST(request: Request): Promise<NextResponse> {
           error: 'Parâmetros de prospecção inválidos',
           details: parsed.error.flatten(),
         },
-        { status: 400 }
+        { status: 400, headers: NO_STORE }
       );
     }
 
-    const limited = limitProspect(access.operator);
+    const limited = limitProspect(access.scope);
     if (limited) return limited;
 
-    const result = await headProspectorAgent.executeProspecting(parsed.data);
-    return NextResponse.json(result, { status: 200 });
+    const result = await headProspectorAgent.executeProspecting(access.scope, parsed.data);
+    return NextResponse.json(result, { status: 200, headers: NO_STORE });
   } catch (error: unknown) {
     return apiFailure(error, { route: 'POST /api/prospect' });
   }

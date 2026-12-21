@@ -1,16 +1,16 @@
 import { Queue } from 'bullmq';
-import type { BullMQAuditJobPayload } from '@/types/gmn';
+import type { AuditQueueJob } from '@/types/gmn';
 import { getRedisConnection } from '@/lib/redis';
 import { StructuredLogger } from '@/lib/logger';
 
 export const GMN_AUDIT_QUEUE_NAME = 'gmn-audit-pipeline';
 
-let auditQueueInstance: Queue<BullMQAuditJobPayload> | null = null;
+let auditQueueInstance: Queue<AuditQueueJob> | null = null;
 
-export function getAuditQueue(): Queue<BullMQAuditJobPayload> {
+export function getAuditQueue(): Queue<AuditQueueJob> {
   if (auditQueueInstance) return auditQueueInstance;
 
-  auditQueueInstance = new Queue<BullMQAuditJobPayload>(GMN_AUDIT_QUEUE_NAME, {
+  auditQueueInstance = new Queue<AuditQueueJob>(GMN_AUDIT_QUEUE_NAME, {
     connection: getRedisConnection(),
     defaultJobOptions: {
       attempts: 1,
@@ -27,6 +27,23 @@ export function getAuditQueue(): Queue<BullMQAuditJobPayload> {
   });
 
   return auditQueueInstance;
+}
+
+const REPUBLISH_WINDOW_MS = 10 * 60_000;
+
+/** Identificador de uma retomada: sempre uma nova publicação (o BullMQ ignora um `jobId` que já existe). */
+export function resumedJobId(auditId: string): string {
+  return `${auditId}-resume-${Date.now()}`;
+}
+
+/** Identificador da republicação de quem já está na fila: um por janela de 10 min, para pedidos repetidos não encherem a fila. */
+export function republishedJobId(auditId: string, now: number = Date.now()): string {
+  return `${auditId}-resume-${Math.floor(now / REPUBLISH_WINDOW_MS)}`;
+}
+
+/** O job é mesmo desta auditoria? O `jobId` nasce do `auditId`: divergência é job adulterado. */
+export function isJobOfAudit(jobId: string | undefined, auditId: string): boolean {
+  return jobId === auditId || (jobId !== undefined && jobId.startsWith(`${auditId}-resume-`) && /^\d+$/.test(jobId.slice(auditId.length + '-resume-'.length)));
 }
 
 export async function ensureRedisReady(): Promise<void> {
@@ -51,24 +68,24 @@ export async function ensureRedisReady(): Promise<void> {
 
 /** Enqueue through Redis even when REDIS_URL is redis://localhost:6379. */
 export async function enqueueGmnAuditJob(
-  payload: BullMQAuditJobPayload,
+  auditId: string,
   options: { readonly jobId?: string } = {}
 ): Promise<{ readonly jobId: string; readonly mode: 'BULLMQ_REDIS' }> {
-  const logger = new StructuredLogger('MAESTRO', payload.auditId);
+  const logger = new StructuredLogger('MAESTRO', auditId);
 
   await ensureRedisReady();
   const queue = getAuditQueue();
-  const job = await queue.add(`audit-${payload.lead.placeId}`, payload, {
-    jobId: options.jobId ?? payload.auditId,
+  const job = await queue.add('audit', { auditId }, {
+    jobId: options.jobId ?? auditId,
   });
 
   logger.info('Job enfileirado no Redis/BullMQ', {
-    auditId: payload.auditId,
+    auditId,
     jobId: job.id,
   });
 
   return {
-    jobId: String(job.id ?? payload.auditId),
+    jobId: String(job.id ?? auditId),
     mode: 'BULLMQ_REDIS',
   };
 }

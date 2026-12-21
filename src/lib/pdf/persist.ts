@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
+import { privateObjectKey } from './private-store';
 
 export interface PersistedPdf {
   /** Caminho local do arquivo (usado por GET /api/audit/[id]/pdf). */
@@ -28,12 +30,16 @@ export function defaultPdfDirectory(cwd: string = process.cwd()): string {
   return path.join(cwd, '.data', 'audits');
 }
 
+/** Com o UUID COMPLETO o nome cabe nos 120 caracteres aceitos no download, inclusive com `-regenerado` ou `-r999`. */
+const MAX_SLUG_LENGTH = 48;
+
 export function buildPdfFileName(businessName: string, auditId: string): string {
   const slug = businessName
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
+    .slice(0, MAX_SLUG_LENGTH)
     .replace(/^-|-$/g, '');
-  return `auditoria-gmn-${slug}-${auditId.slice(0, 8)}.pdf`;
+  return `auditoria-gmn-${slug}-${auditId}.pdf`;
 }
 
 function versionedName(fileName: string, revision: number): string {
@@ -43,13 +49,14 @@ function versionedName(fileName: string, revision: number): string {
 }
 
 /**
- * Grava o PDF em pasta privada, SEM sobrescrever nada: se o nome já existe, grava a próxima
+ * Grava o PDF na pasta privada DA CONTA (`<pasta>/<organizationId>/`), SEM sobrescrever nada: se o nome já existe, grava a próxima
  * revisão (-r2, -r3…). Falha ao gravar interrompe (erro claro). Se `bucket` privado for informado,
  * guarda também uma cópia durável (sem `upsert`); uma falha no envio mantém o arquivo local e
  * devolve o motivo. O link de download é sempre a rota autenticada.
  */
 export async function persistReportPdf(
   params: {
+    readonly scope: TenantScope;
     readonly auditId: string;
     readonly pdfFileName: string;
     readonly buffer: Buffer;
@@ -59,7 +66,8 @@ export async function persistReportPdf(
 ): Promise<PersistedPdf> {
   const mkdir = deps.mkdir ?? fs.mkdir;
   const writeFile = deps.writeFile ?? fs.writeFile;
-  const outputDir = params.outputDir ?? defaultPdfDirectory();
+  const { organizationId } = params.scope;
+  const outputDir = path.join(params.outputDir ?? defaultPdfDirectory(), organizationId);
 
   let fileName = params.pdfFileName;
   let localPath = path.join(outputDir, fileName);
@@ -85,7 +93,7 @@ export async function persistReportPdf(
   const bucket = deps.bucket?.trim();
   if (!supabase || !bucket) return { localPath, fileName, downloadUrl, uploaded: false, uploadError: null };
 
-  const { error } = await supabase.storage.from(bucket).upload(`audits/${params.auditId}/${fileName}`, params.buffer, {
+  const { error } = await supabase.storage.from(bucket).upload(privateObjectKey(params.auditId, fileName, organizationId), params.buffer, {
     contentType: 'application/pdf',
     upsert: false,
   });

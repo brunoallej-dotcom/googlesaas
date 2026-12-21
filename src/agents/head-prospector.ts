@@ -8,6 +8,7 @@ import type {
 } from '@/types/gmn';
 import { executeWithRetry } from '@/lib/resilience';
 import { resolveBrazilMunicipality } from '@/lib/brazil-municipality';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
 import { StructuredLogger } from '@/lib/logger';
 import { gmnRepository } from '@/lib/supabase';
 import { selectUniqueFrontierListings } from './frontier-selection';
@@ -87,7 +88,7 @@ const SOCIAL_OR_AGGREGATOR_DOMAINS: readonly string[] = [
 export class HeadProspectorAgent {
   private readonly logger = new StructuredLogger('HEAD_PROSPECTOR');
 
-  public async executeProspecting(input: ProspectingInput): Promise<ProspectingOutput> {
+  public async executeProspecting(scope: TenantScope, input: ProspectingInput): Promise<ProspectingOutput> {
     const campaignId = randomUUID();
     const location = resolveBrazilMunicipality(input.city, input.stateCode || 'GO');
     const cleanCity = location.city;
@@ -199,7 +200,7 @@ export class HeadProspectorAgent {
       executedAt: new Date().toISOString(),
     };
 
-    await gmnRepository.saveProspectingCampaign(output);
+    await gmnRepository.saveProspectingCampaign(scope, output);
 
     this.logger.info('Prospecção de fronteira concluída com 10 leads distintos', {
       campaignId,

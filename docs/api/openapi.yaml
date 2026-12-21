@@ -1,105 +1,367 @@
 openapi: 3.1.0
 info:
-  title: <project-name> API
-  version: 0.1.0
+  title: GMN Intelligence Platform API
+  version: 0.2.0
   description: |
-    [CUSTOMIZE] Replace this with a one-paragraph description of the API.
-    API-First: this contract is updated **before** the implementation. The
-    code respects the contract, never the other way around.
-  contact:
-    name: <team or maintainer>
-    email: <contact-email>
-  license:
-    name: MIT
-    identifier: MIT
+    Rotas usadas pela tela do cliente (onda S2 da spec `docs/specs/saas-multi-tenant-v1.md`). As rotas só do operador
+    (`/api/link-audit/**`, `/api/system/**`) ainda não estão descritas aqui.
 
+    Regras que valem para todas:
+
+    - a conta vem **só** da sessão; `organizationId` enviado em qualquer lugar é ignorado;
+    - recurso de outra conta responde `404`, igual a um que não existe;
+    - toda resposta traz `Cache-Control: no-store`;
+    - `POST` de outra origem responde `403 CROSS_ORIGIN`.
 servers:
-  - url: https://api.example.com/v1
-    description: Production
-  - url: https://staging.api.example.com/v1
-    description: Staging
-  - url: http://localhost:8000/v1
-    description: Local development
-
+  - url: http://localhost:3000
+    description: Desenvolvimento local
+security:
+  - session: []
 tags:
-  - name: health
-    description: Liveness and version probes
+  - name: auth
+    description: Entrada e saída
+  - name: campaigns
+    description: Buscas de empresas (campanhas)
+  - name: audits
+    description: Auditorias e relatórios
 
 paths:
-  /health:
-    get:
-      tags: [health]
-      summary: Liveness probe
-      description: Returns 200 OK when the service is up.
-      operationId: getHealth
+  /api/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Entra com e-mail e senha
+      description: Qualquer falha de credencial tem a mesma resposta, sem dizer se o e-mail existe ou se a conta está suspensa.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                password: { type: string, minLength: 1, maxLength: 256 }
       responses:
         '200':
-          description: Service is healthy
+          description: Sessão criada no cookie `gmn_session`
+          headers:
+            Set-Cookie: { schema: { type: string } }
           content:
             application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
+              schema: { type: object, required: [ok], properties: { ok: { const: true } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 
-  /version:
-    get:
-      tags: [health]
-      summary: Build version
-      description: Returns the running build version (calver tag or git sha).
-      operationId: getVersion
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Encerra a sessão
+      security: []
       responses:
         '200':
-          description: Version info
+          description: Cookie apagado; `serverSessions` diz se as sessões do usuário também foram revogadas no servidor
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/VersionResponse'
+                type: object
+                required: [ok, serverSessions]
+                properties:
+                  ok: { const: true }
+                  serverSessions: { enum: [REVOKED, NOT_APPLICABLE, UNAVAILABLE] }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /api/campaigns:
+    get:
+      tags: [campaigns]
+      operationId: listCampaigns
+      summary: Campanhas concluídas mais recentes da conta
+      responses:
+        '200':
+          description: Lista, da mais recente para a mais antiga
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [campaigns]
+                properties:
+                  campaigns: { type: array, items: { $ref: '#/components/schemas/CampaignSummary' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/campaigns/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [campaigns]
+      operationId: getCampaign
+      summary: Campanha com os leads
+      responses:
+        '200':
+          description: Campanha da própria conta
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Campaign' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/prospect:
+    post:
+      tags: [campaigns]
+      operationId: prospect
+      summary: Busca empresas e grava a campanha na conta
+      description: Faz consultas pagas ao provedor.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [city, nicheKeyword]
+              properties:
+                city: { type: string, minLength: 2 }
+                stateCode: { type: string, minLength: 2, maxLength: 3, default: GO }
+                nicheKeyword: { type: string, minLength: 2 }
+                centerCoordinates: { $ref: '#/components/schemas/Coordinates' }
+      responses:
+        '200':
+          description: Campanha criada
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Campaign' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/audit/enqueue:
+    post:
+      tags: [audits]
+      operationId: enqueueAudit
+      summary: Pede uma auditoria
+      description: |
+        Uma auditoria nova faz no mínimo 49 consultas pagas. Se a conta já tem uma da mesma empresa e palavra-chave, responde `409` com o
+        `auditId` dela; só `force: true` cria outra.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [leadId, targetKeyword]
+              properties:
+                leadId: { type: string, format: uuid }
+                targetKeyword: { type: string, minLength: 2, maxLength: 180 }
+                interestCenter: { $ref: '#/components/schemas/Coordinates' }
+                gridZoom: { type: string, default: 15z }
+                gridStepMeters: { type: integer, minimum: 100, maximum: 5000, default: 500 }
+                leadSnapshot: { type: object, deprecated: true, description: Aceito e ignorado; o lead vem do banco. }
+                force: { type: boolean, default: false }
+      responses:
+        '202':
+          description: Auditoria na fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [auditId, status, progressPercent, workerAlive]
+                properties:
+                  auditId: { type: string, format: uuid }
+                  bullmqJobId: { type: string }
+                  queueMode: { type: string }
+                  status: { const: QUEUED }
+                  progressPercent: { type: integer }
+                  workerAlive: { type: boolean }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`ALREADY_RUNNING`, `ALREADY_COMPLETED` ou `RESUMABLE_EXISTS`'
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties: { auditId: { type: string, format: uuid } }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/audit/completed:
+    get:
+      tags: [audits]
+      operationId: listCompletedAudits
+      summary: Última auditoria concluída de cada empresa, para uma palavra-chave
+      parameters:
+        - { name: keyword, in: query, required: true, schema: { type: string, minLength: 2, maxLength: 180 } }
+        - { name: placeIds, in: query, required: true, description: De 1 a 25 identificadores separados por vírgula, schema: { type: string } }
+      responses:
+        '200':
+          description: Auditorias da própria conta
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [audits]
+                properties:
+                  audits:
+                    type: object
+                    description: Uma entrada por `placeId` que tem auditoria concluída
+                    additionalProperties: { type: object, additionalProperties: true }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/audit/{id}/status:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [audits]
+      operationId: getAuditStatus
+      summary: Estado e resultados da auditoria
+      responses:
+        '200':
+          description: Estado gravado, com a fase derivada
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, phase, resumable]
+                additionalProperties: true
+                properties:
+                  status: { type: string }
+                  phase: { enum: [WAITING, RUNNING, COMPLETED, FAILED, INTERRUPTED] }
+                  phaseReason: { type: [string, 'null'] }
+                  resumable: { type: boolean }
+                  workerAlive: { type: [boolean, 'null'] }
+                  redisReachable: { type: [boolean, 'null'] }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/audit/{id}/resume:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [audits]
+      operationId: resumeAudit
+      summary: Retoma uma auditoria interrompida, sem pagar de novo a coleta já gravada
+      responses:
+        '202':
+          description: Auditoria de volta à fila
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [auditId, status, workerAlive, reusesPersistedResults]
+                properties:
+                  auditId: { type: string, format: uuid }
+                  status: { const: QUEUED }
+                  workerAlive: { type: boolean }
+                  reusesPersistedResults: { const: true }
+                  note: { type: string }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`NOT_RESUMABLE`, `NOTHING_TO_RESUME`, `PAYLOAD_UNAVAILABLE`, `ALREADY_RUNNING` ou `STATE_CHANGED`'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /api/audit/{id}/pdf:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [audits]
+      operationId: downloadAuditPdf
+      summary: Baixa o relatório em PDF
+      description: Lê só o espaço de arquivos da conta. Se o arquivo sumiu, recompõe o PDF com os dados gravados, sem consulta paga.
+      responses:
+        '200':
+          description: Relatório
+          headers:
+            Content-Disposition: { schema: { type: string } }
+            X-GMN-PDF-Source: { schema: { enum: [local, private-bucket, regenerated] } }
+          content:
+            application/pdf: {}
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-
+    session: { type: apiKey, in: cookie, name: gmn_session }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+  responses:
+    Invalid:
+      description: Parâmetros inválidos
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: '`NO_SESSION` ou `INVALID_SESSION`; no login, `INVALID_CREDENTIALS`'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: '`NOT_ALLOWED`, `ACCOUNT_SUSPENDED`, `PASSWORD_CHANGE_REQUIRED` ou `CROSS_ORIGIN`'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Não existe para esta conta
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: '`RATE_LIMITED`'
+      headers:
+        Retry-After: { schema: { type: integer }, description: Segundos }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unavailable:
+      description: '`AUTH_NOT_CONFIGURED`, `ACCOUNTS_UNAVAILABLE`, `DATABASE_UNAVAILABLE` ou `REDIS_UNAVAILABLE`'
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   schemas:
-    HealthResponse:
-      type: object
-      required: [status]
-      properties:
-        status:
-          type: string
-          enum: [ok]
-          example: ok
-
-    VersionResponse:
-      type: object
-      required: [version]
-      properties:
-        version:
-          type: string
-          description: Calver tag or short git sha of the running build
-          example: v2026.04.30-a1b2c3d
-        commit:
-          type: string
-          description: Full git commit sha
-          example: a1b2c3d4e5f6...
-
     Error:
       type: object
-      required: [code, message]
+      required: [error]
+      additionalProperties: true
       properties:
-        code:
-          type: string
-          description: Stable, machine-readable error code
-          example: validation_failed
-        message:
-          type: string
-          description: Human-readable explanation. Never includes stack traces or internal identifiers.
-          example: Field 'email' is required.
-        correlation_id:
-          type: string
-          description: Request correlation id for tracing
-          example: 9f8e7d6c-...
-
-security:
-  - bearerAuth: []
+        error: { type: string, description: Mensagem para a pessoa }
+        code: { type: string, description: Código estável }
+        correlationId: { type: string, format: uuid }
+    Coordinates:
+      type: object
+      required: [latitude, longitude]
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+    CampaignSummary:
+      type: object
+      required: [id, city, stateCode, nicheKeyword, totalCaptured, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        city: { type: string }
+        stateCode: { type: string }
+        nicheKeyword: { type: string }
+        totalCaptured: { type: integer }
+        createdAt: { type: string, format: date-time }
+    Campaign:
+      type: object
+      required: [campaignId, city, stateCode, nicheKeyword, leads, executedAt]
+      properties:
+        campaignId: { type: string, format: uuid }
+        city: { type: string }
+        stateCode: { type: string }
+        nicheKeyword: { type: string }
+        centerCoordinates: { $ref: '#/components/schemas/Coordinates' }
+        leads: { type: array, items: { type: object, additionalProperties: true } }
+        executedAt: { type: string, format: date-time }

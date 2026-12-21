@@ -12,10 +12,13 @@ import { createSanitizer, registerFonts } from '../src/lib/pdf/report-layout';
 import { buildReportModel } from '../src/lib/pdf/report-model';
 import { renderReportPdf } from '../src/lib/pdf/report-renderer';
 import { detectProviderEnvironment, reportSourceFromAuditState } from '../src/lib/pdf/report-source';
-import { isPathInsideRoots, pdfReadCandidates, resolvePdfDownload, safeDownloadName } from '../src/lib/pdf/serve';
+import { accountPdfRoots, isPathInsideRoots, pdfReadCandidates, resolvePdfDownload, safeDownloadName } from '../src/lib/pdf/serve';
 import type { BattlefieldMetrics, DiagrammerOutput } from '../src/types/gmn';
+import { ORG_A } from './helpers/saas-accounts-fixtures';
+import { testScope } from './helpers/tenant-scopes';
 
 const GENERATED_AT = '2026-10-16T12:00:00.000Z';
+const AUDIT_ID = '859b4021-404e-40fc-acba-da21e1fd4746';
 const TILES_DIR = path.join(process.cwd(), 'tests', 'fixtures', 'tiles');
 
 const WIN_ANSI: Record<number, string> = { 0x80: '€', 0x85: '…', 0x91: '‘', 0x92: '’', 0x93: '“', 0x94: '”', 0x95: '•', 0x96: '–', 0x97: '—' };
@@ -273,10 +276,11 @@ test('armazenamento: grava o arquivo e devolve o link local de download', async 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
   const buffer = Buffer.from('%PDF-1.4 teste');
   const name = buildPdfFileName('Clínica São João & Cia', 'abcdef12-0000-4000-8000-000000000000');
-  assert.equal(name, 'auditoria-gmn-cl-nica-s-o-jo-o-cia-abcdef12.pdf');
-  const result = await persistReportPdf({ auditId: 'abcdef12-0000-4000-8000-000000000000', pdfFileName: name, buffer, outputDir: dir });
+  assert.equal(name, 'auditoria-gmn-cl-nica-s-o-jo-o-cia-abcdef12-0000-4000-8000-000000000000.pdf');
+  const result = await persistReportPdf({ scope: testScope, auditId: 'abcdef12-0000-4000-8000-000000000000', pdfFileName: name, buffer, outputDir: dir });
   assert.equal(result.uploaded, false);
   assert.equal(result.downloadUrl, '/api/audit/abcdef12-0000-4000-8000-000000000000/pdf');
+  assert.equal(result.localPath, path.join(dir, ORG_A, name), 'cada conta tem a própria pasta');
   assert.deepEqual(await fs.readFile(result.localPath), buffer);
 });
 
@@ -284,7 +288,7 @@ test('falha ao gravar o arquivo: erro claro (a auditoria falha em vez de fingir 
   await assert.rejects(
     () =>
       persistReportPdf(
-        { auditId: 'a', pdfFileName: 'x.pdf', buffer: Buffer.from('x'), outputDir: '/tmp/gmn-sem-permissao' },
+        { scope: testScope, auditId: 'a', pdfFileName: 'x.pdf', buffer: Buffer.from('x'), outputDir: '/tmp/gmn-sem-permissao' },
         { writeFile: async () => { throw new Error('EACCES: permission denied'); }, mkdir: async () => undefined }
       ),
     /Falha ao gravar o PDF em .*x\.pdf: EACCES/
@@ -294,35 +298,35 @@ test('falha ao gravar o arquivo: erro claro (a auditoria falha em vez de fingir 
 test('falha no envio ao bucket: mantém o link local e devolve o motivo', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
   const supabase = { storage: { from: () => ({ upload: async () => ({ error: { message: 'bucket inexistente' } }), getPublicUrl: () => ({ data: { publicUrl: 'https://x/y.pdf' } }) }) } };
-  const result = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never, bucket: 'privado' });
+  const result = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never, bucket: 'privado' });
   assert.equal(result.uploaded, false);
   assert.equal(result.uploadError, 'bucket inexistente');
-  assert.equal(result.downloadUrl, '/api/audit/id1/pdf');
+  assert.equal(result.downloadUrl, `/api/audit/${AUDIT_ID}/pdf`);
 });
 
 test('envio ao bucket privado com sucesso: o link continua sendo a rota autenticada, nunca a URL pública', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
   const calls: unknown[] = [];
-  const supabase = { storage: { from: (bucket: string) => ({ upload: async (_p: string, _b: unknown, opts: unknown) => { calls.push([bucket, opts]); return { error: null }; }, getPublicUrl: () => ({ data: { publicUrl: 'https://cdn.example/a.pdf' } }) }) } };
-  const result = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never, bucket: 'privado' });
+  const supabase = { storage: { from: (bucket: string) => ({ upload: async (key: string, _b: unknown, opts: unknown) => { calls.push([bucket, key, opts]); return { error: null }; }, getPublicUrl: () => ({ data: { publicUrl: 'https://cdn.example/a.pdf' } }) }) } };
+  const result = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never, bucket: 'privado' });
   assert.equal(result.uploaded, true);
-  assert.equal(result.downloadUrl, '/api/audit/id1/pdf');
-  assert.deepEqual(calls, [['privado', { contentType: 'application/pdf', upsert: false }]]);
+  assert.equal(result.downloadUrl, `/api/audit/${AUDIT_ID}/pdf`);
+  assert.deepEqual(calls, [['privado', `audits/${ORG_A}/${AUDIT_ID}/a.pdf`, { contentType: 'application/pdf', upsert: false }]]);
 });
 
 test('sem bucket privado configurado nada é enviado ao Supabase', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
   const supabase = { storage: { from: () => { throw new Error('não deveria ser chamado'); } } };
-  const result = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never });
+  const result = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('x'), outputDir: dir }, { supabase: supabase as never });
   assert.equal(result.uploaded, false);
   assert.equal(result.uploadError, null);
 });
 
 test('PDF existente nunca é sobrescrito: nova gravação vira -r2, -r3', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
-  const first = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('um'), outputDir: dir });
-  const second = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('dois'), outputDir: dir });
-  const third = await persistReportPdf({ auditId: 'id1', pdfFileName: 'a.pdf', buffer: Buffer.from('tres'), outputDir: dir });
+  const first = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('um'), outputDir: dir });
+  const second = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('dois'), outputDir: dir });
+  const third = await persistReportPdf({ scope: testScope, auditId: AUDIT_ID, pdfFileName: 'a.pdf', buffer: Buffer.from('tres'), outputDir: dir });
   assert.deepEqual([first.fileName, second.fileName, third.fileName], ['a.pdf', 'a-r2.pdf', 'a-r3.pdf']);
   assert.equal((await fs.readFile(first.localPath)).toString(), 'um');
   assert.equal((await fs.readFile(second.localPath)).toString(), 'dois');
@@ -335,7 +339,7 @@ test('o local padrão dos PDFs novos é privado (.data/audits), fora de public/'
 test('download: caminho do banco fora das pastas permitidas é recusado e o nome do arquivo é sanitizado', async () => {
   const roots = ['/srv/pdfs'];
   assert.equal(isPathInsideRoots('/srv/pdfs/a.pdf', roots), true);
-  for (const bad of ['/etc/passwd', '/srv/pdfs/../secret.pdf', '/srv/pdfs-evil/a.pdf', '/srv/pdfs/a.txt', '/srv/pdfs/a.pdf\0.png', 'relativo/a.pdf']) {
+  for (const bad of ['/etc/passwd', '/srv/pdfs/../secret.pdf', '/srv/pdfs-evil/a.pdf', '/srv/pdfs/a.txt', '/srv/pdfs/a.pdf\0.png', 'relativo/a.pdf', `/srv/pdfs/${ORG_A}/a.pdf`]) {
     assert.equal(isPathInsideRoots(bad, roots), false, bad);
   }
   let read = false;
@@ -359,12 +363,12 @@ test('download: caminho do banco fora das pastas permitidas é recusado e o nome
 test('download: serve o PDF gerado com os cabeçalhos corretos', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gmn-pdf-'));
   const { rendered } = await render();
-  const persisted = await persistReportPdf({ auditId: 'id9', pdfFileName: 'dossie.pdf', buffer: rendered.buffer, outputDir: dir });
+  const persisted = await persistReportPdf({ scope: testScope, auditId: 'id9', pdfFileName: 'dossie.pdf', buffer: rendered.buffer, outputDir: dir });
   const diagrammer: DiagrammerOutput = {
     auditId: 'id9', pdfFileName: 'dossie.pdf', pdfStoragePath: persisted.localPath, pdfDownloadUrl: persisted.downloadUrl,
     pageCount: rendered.pageCount, fileSizeBytes: rendered.buffer.length, generatedAt: GENERATED_AT,
   };
-  const result = await resolvePdfDownload(diagrammer, undefined, [dir]);
+  const result = await resolvePdfDownload(diagrammer, undefined, accountPdfRoots(ORG_A, false, [dir]));
   assert.equal(result.status, 200);
   if (result.status === 200) {
     assert.equal(result.headers['Content-Type'], 'application/pdf');

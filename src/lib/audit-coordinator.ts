@@ -1,4 +1,5 @@
 import type IORedis from 'ioredis';
+import type { TenantScope } from './accounts/tenant-scope';
 
 /**
  * Coordenação via Redis: trava de enfileiramento (impede duplo clique) e batimento (heartbeat) do
@@ -69,8 +70,9 @@ export function memoryCoordinationStore(now: () => number = Date.now): Coordinat
   };
 }
 
-export function enqueueLockKey(placeId: string, keyword: string): string {
-  return `gmn:enqueue-lock:${placeId}:${keyword.trim().toLowerCase().replace(/\s+/g, ' ')}`;
+/** Por conta: duas contas pedindo a mesma empresa e palavra não se travam. */
+export function enqueueLockKey(scope: TenantScope, placeId: string, keyword: string): string {
+  return `gmn:enqueue-lock:${scope.organizationId}:${placeId}:${keyword.trim().toLowerCase().replace(/\s+/g, ' ')}`;
 }
 
 export interface WorkerHeartbeat {

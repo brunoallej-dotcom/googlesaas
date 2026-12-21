@@ -15,9 +15,11 @@ async function main(): Promise<void> {
   const { getSupabaseAdmin } = await import('@/lib/supabase');
   const { normalizeAuditKeyword } = await import('@/lib/audit-state');
   const { deriveAuditPhase, staleMinutesFromEnv } = await import('@/lib/audit-liveness');
-  const { pdfReadCandidates, allowedPdfRoots } = await import('@/lib/pdf/serve');
+  const { accountPdfRoots, pdfReadCandidates } = await import('@/lib/pdf/serve');
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error('Supabase não configurado: nada a verificar.');
+  const { organizationId } = await operationsScope(); // o operador não abre dados de clientes
 
   const problems: string[] = [];
   const note = (message: string): void => {
@@ -28,17 +30,18 @@ async function main(): Promise<void> {
   const { data: audits, error } = await supabase
     .from('gmn_audits')
     .select('id, lead_id, place_id, target_keyword, status, updated_at, pdf_storage_path, battlefield_payload, judge_payload, reputation_payload, diagrammer_payload')
+    .eq('organization_id', organizationId)
     .order('created_at', { ascending: false })
     .limit(1000);
   if (error) throw new Error(`Falha ao ler auditorias: ${error.message}`);
   const rows = (audits ?? []) as Record<string, unknown>[];
 
-  const { data: leads, error: leadsError } = await supabase.from('gmn_leads').select('id, place_id').limit(5000);
+  const { data: leads, error: leadsError } = await supabase.from('gmn_leads').select('id, place_id').eq('organization_id', organizationId).limit(5000);
   if (leadsError) throw new Error(`Falha ao ler leads: ${leadsError.message}`);
   const leadPlace = new Map(((leads ?? []) as Record<string, unknown>[]).map((l) => [String(l.id), String(l.place_id)]));
 
   console.log(`Auditorias: ${rows.length} | leads: ${leadPlace.size}`);
-  const roots = allowedPdfRoots();
+  const roots = accountPdfRoots(organizationId, true);
   const active = new Map<string, string[]>();
   const stale = Number.isFinite(staleMinutesFromEnv()) ? staleMinutesFromEnv() : 15;
 

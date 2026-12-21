@@ -122,9 +122,14 @@ const sources = (dir: string): string[] =>
     return entry.isDirectory() ? sources(full) : /\.tsx?$/.test(entry.name) ? [full] : [];
   });
 const PUBLIC_ROUTES = ['app/api/auth/login/route.ts', 'app/api/auth/logout/route.ts'];
+/** Rotas de cliente: filtram pela conta da sessão. Isolamento em `saas-isolation-routes.test.ts`. */
+const CUSTOMER_ROUTES = [
+  'app/api/audit/[id]/pdf/route.ts', 'app/api/audit/[id]/resume/route.ts', 'app/api/audit/[id]/status/route.ts', 'app/api/audit/completed/route.ts',
+  'app/api/audit/enqueue/route.ts', 'app/api/campaigns/[id]/route.ts', 'app/api/campaigns/route.ts', 'app/api/prospect/route.ts',
+];
 
 test('MT-04: usuário de conta recebe 403 em TODO método de TODA rota de operador, antes de qualquer leitura', async () => {
-  const routes = sources(path.join(SRC, 'app/api')).filter((file) => file.endsWith('route.ts') && !PUBLIC_ROUTES.includes(path.relative(SRC, file)));
+  const routes = sources(path.join(SRC, 'app/api')).filter((file) => file.endsWith('route.ts') && ![...PUBLIC_ROUTES, ...CUSTOMER_ROUTES].includes(path.relative(SRC, file)));
   assert.ok(routes.some((file) => file.includes('link-audit')) && routes.some((file) => file.includes('system/health')));
   const token = await customerToken(USER_A);
   const params = Promise.resolve({ id: ORG_A, auditId: 'auditoria-1', seq: '1' });
@@ -155,10 +160,34 @@ test('MT-04: no middleware, usuário de conta é barrado na API e em /audits, e 
   assert.match(page.headers.get('location') ?? '', /\/login/);
 });
 
-test('só requireTenant emite TenantScope, e só o módulo de contas consulta as tabelas de conta', () => {
+test('as rotas de cliente são uma lista fechada: todas usam requireTenant e nenhuma usa requireOperator', () => {
+  const using = (guard: string): string[] =>
+    sources(path.join(SRC, 'app/api')).filter((file) => fs.readFileSync(file, 'utf8').includes(`await ${guard}(request)`)).map((file) => path.relative(SRC, file)).sort();
+  assert.deepEqual(using('requireTenant'), [...CUSTOMER_ROUTES, 'app/api/system/health/route.ts'].sort());
+  assert.deepEqual(using('requireOperator').filter((file) => CUSTOMER_ROUTES.includes(file)), []);
+});
+
+test('o contrato (docs/api/openapi.yaml) descreve exatamente as rotas públicas e de cliente', () => {
+  const contract = fs.readFileSync(path.resolve(SRC, '../docs/api/openapi.yaml'), 'utf8');
+  const documented = [...contract.matchAll(/^ {2}(\/api\/\S+):$/gm)].map(([, route]) => route).sort();
+  const expected = [...PUBLIC_ROUTES, ...CUSTOMER_ROUTES].map((file) => `/${file.replace(/^app\/|\/route\.ts$/g, '').replace(/\[(\w+)\]/g, '{$1}')}`).sort();
+  assert.deepEqual(documented, expected);
+});
+
+test('desenvolvimento sem banco: o bypass local recebe um escopo fixo; com banco, a conta interna', async () => {
+  const env = { ...SAAS_ENV, NODE_ENV: 'development', GMN_AUTH_DISABLED: 'true' };
+  const local = new Request('http://localhost/api/x', { headers: { host: 'localhost' } });
+  assert.match(await tenant(local, {}, env), /^00000000-0000-4000-8000-000000000001 /);
+  assert.deepEqual(accounts.lookups, []);
+  assert.equal(await tenant(new Request('http://localhost/api/x', { headers: { host: 'localhost' } }), {}, { ...env, NODE_ENV: 'production' }), '401 NO_SESSION');
+});
+
+test('só requireTenant e audit-scope emitem TenantScope, e só o módulo de contas consulta as tabelas de conta', () => {
   const using = (pattern: RegExp): string[] =>
     sources(SRC).filter((file) => pattern.test(fs.readFileSync(file, 'utf8'))).map((file) => path.relative(SRC, file)).sort();
-  assert.deepEqual(using(/\bissueTenantScope\b/), ['lib/accounts/tenant-scope.ts', 'lib/auth/require-tenant.ts']);
+  assert.deepEqual(using(/\bissueTenantScope\b/), ['lib/accounts/audit-scope.ts', 'lib/accounts/tenant-scope.ts', 'lib/auth/require-tenant.ts']);
+  assert.deepEqual(using(/\bscopeForAudit\b/), ['lib/accounts/audit-scope.ts', 'workers/audit-worker.ts'], 'numa rota, o escopo vem da sessão');
+  assert.deepEqual(using(/\boperationsScope\b/), ['lib/accounts/audit-scope.ts'], 'só os comandos do operador em scripts/');
   assert.deepEqual(using(/\bas (unknown as )?TenantScope\b/), ['lib/accounts/tenant-scope.ts']);
   assert.deepEqual(using(/['"`](organizations|organization_members|organization_quotas|usage_events)['"`]/), ['lib/accounts/store.ts']);
 });

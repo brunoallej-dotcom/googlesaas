@@ -110,10 +110,13 @@ Levantamento por leitura do código, em duas rodadas de workers; as linhas citad
   (`AUDIT`, `PROSPECT`, `PROVIDER_CALL`), `units` (negativo = estorno), `ref_id`, `idempotency_key` (único), `created_at`. O consumo do mês
   é `SUM(units)` por conta, período e tipo.
 - **Colunas de dono (`006`):** `organization_id` em `prospecting_campaigns`, `gmn_leads`, `gmn_audits`, `gmn_battlefield_rounds` e
-  `gmn_battlefield_points`; nulas → preenchidas com a conta interna → `NOT NULL` + índice. **Integridade entre contas no próprio banco:**
+  `gmn_battlefield_points`, `NOT NULL` e sem valor padrão no fim. O histórico recebe a conta interna **sem regravar linhas** (a coluna nasce
+  com valor padrão constante, retirado em seguida): um `UPDATE` mudaria `updated_at` das auditorias antigas. **Integridade entre contas no próprio banco:**
   `UNIQUE (organization_id, id)` nas tabelas-pai e chaves estrangeiras **compostas** `(organization_id, <pai>_id)` em toda a cadeia
   (lead → campanha, auditoria → lead, rodada → auditoria, lead e rodada anterior, ponto → rodada). Assim o banco recusa uma relação entre
-  contas diferentes mesmo que o código erre. Nada é apagado nem movido; a migração aplicada **antes** não é editada; há arquivo de reversão.
+  contas diferentes mesmo que o código erre, e um gatilho impede trocar o dono de uma linha (mudar dono e pai juntos passaria pelas chaves). Nada é apagado nem movido; a migração aplicada **antes** não é editada; há arquivo de reversão.
+- **Procedência do lead (`006`):** `gmn_leads.field_provenance` (quais campos foram coletados de fato). Hoje só existe na memória do processo web;
+  como o Worker passa a montar o lead só com o banco (§5.5), sem ela o Juiz perderia a prova de perfil reivindicado e trataria nota desconhecida como conhecida.
 - **Novas tabelas e função:** RLS ligado com política "negar tudo" e privilégios revogados de `anon` e `authenticated` (como a `003`), e a
   função de reserva (`reserve_usage`) executável **só** pela chave de serviço.
 
@@ -274,9 +277,12 @@ Cada item vira ao menos um teste automático. Os testes usam **duas contas fict�
 - **Ordem segura:** homologação com o laboratório Supabase → ensaio com duas contas fictícias (S7) → só então produção.
 - **Migrações:** `005`/`006` nascem em `supabase/proposed/`, são aplicadas e ensaiadas no laboratório; **aplicar na produção exige
   autorização do responsável** (e cópia de segurança do banco antes).
+- **Parada curta na migração:** depois da `006`, a versão anterior à S2 não grava mais nada (falta a conta), e a versão nova não funciona sem a
+  `005` e a `006`. Ordem: parar web e Worker → cópia de segurança → `005` e `006` → subir a versão nova. A `006` aborta se houver auditoria em
+  andamento ou se a `003` não estiver em vigor. **A partir da S2b, nenhum deploy da `main` sai sem essas migrações no banco daquele ambiente.**
 - **Ações do responsável (não podem ser feitas por mim):** definir `GMN_SESSION_SECRET` no ambiente (antes de ligar o login de contas); aprovar
   o deploy de produção; autorizar a migração em produção; decidir os limites do plano inicial; contratar a revisão jurídica.
-- **Reversão:** as migrações têm reversão testada; o sinalizador desliga o login de contas (e nega as sessões delas) sem desfazer dados. **Depois
+- **Reversão:** as migrações têm reversão testada (a da `006` recusa rodar se já houver dado de cliente); o sinalizador desliga o login de contas (e nega as sessões delas) sem desfazer dados. **Depois
   do primeiro cliente, o código nunca volta para antes da S2**: o caminho é desligar o sinalizador e, se preciso, suspender as contas.
 - **Compatibilidade:** rotas e telas do operador seguem iguais; o operador entra de novo uma vez (cookie `v: 2`); respostas de rotas de cliente
   ganham apenas o filtro por conta.

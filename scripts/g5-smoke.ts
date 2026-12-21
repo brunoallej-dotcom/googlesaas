@@ -30,10 +30,12 @@ async function main(): Promise<void> {
   const { dumpRows, diffRows } = await import('@/lib/pdf/migration-rows');
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error('Supabase não configurado.');
+  const { operationsScope } = await import('@/lib/accounts/audit-scope');
+  const scope = await operationsScope();
   const supabaseHost = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).host;
 
   const readTable = async (table: string): Promise<Record<string, unknown>[]> => {
-    const { data, error } = await supabase.from(table).select('*').order('id', { ascending: true }).limit(5000);
+    const { data, error } = await supabase.from(table).select('*').eq('organization_id', scope.organizationId).order('id', { ascending: true }).limit(5000);
     if (error) throw new Error(`Falha ao ler ${table}: ${error.message}`);
     return (data ?? []) as Record<string, unknown>[];
   };
@@ -41,15 +43,15 @@ async function main(): Promise<void> {
   /** Apaga a campanha de teste por ID exato (só se for mesmo uma campanha de teste) e confirma que nada restou. */
   const cleanup = async (campaignId: string): Promise<string[]> => {
     const problems: string[] = [];
-    const { data: campaign } = await supabase.from('prospecting_campaigns').select('id, city').eq('id', campaignId).maybeSingle();
+    const { data: campaign } = await supabase.from('prospecting_campaigns').select('id, city').eq('organization_id', scope.organizationId).eq('id', campaignId).maybeSingle();
     if (campaign) {
       if (campaign.city !== MARKER_CITY) throw new Error(`Recuso apagar ${campaignId}: não é uma campanha de teste (cidade "${String(campaign.city)}").`);
-      const { error } = await supabase.from('prospecting_campaigns').delete().eq('id', campaignId);
+      const { error } = await supabase.from('prospecting_campaigns').delete().eq('organization_id', scope.organizationId).eq('id', campaignId);
       if (error) problems.push(`falha ao apagar a campanha de teste: ${error.message}`);
     }
-    const { data: leads } = await supabase.from('gmn_leads').select('id').eq('campaign_id', campaignId);
+    const { data: leads } = await supabase.from('gmn_leads').select('id').eq('organization_id', scope.organizationId).eq('campaign_id', campaignId);
     const leadIds = (leads ?? []).map((l) => String(l.id));
-    const { data: audits } = leadIds.length ? await supabase.from('gmn_audits').select('id').in('lead_id', leadIds) : { data: [] as { id: string }[] };
+    const { data: audits } = leadIds.length ? await supabase.from('gmn_audits').select('id').eq('organization_id', scope.organizationId).in('lead_id', leadIds) : { data: [] as { id: string }[] };
     if (leadIds.length || (audits ?? []).length) problems.push(`restaram ${leadIds.length} lead(s) e ${(audits ?? []).length} auditoria(s) de teste`);
     return problems;
   };
@@ -109,19 +111,19 @@ async function main(): Promise<void> {
     before = await dumpRows(readTable);
     check('antes: despejo das 5 tabelas', true, Object.entries(before.tables).map(([t, r]) => `${t}=${Object.keys(r).length}`).join(' '));
 
-    await gmnRepository.saveProspectingCampaign({
+    await gmnRepository.saveProspectingCampaign(scope, {
       campaignId, city: MARKER_CITY, stateCode: 'GO', nicheKeyword: MARKER_KEYWORD,
       centerCoordinates: target.coordinates, leads, executedAt: new Date().toISOString(),
     });
     check('INSERT: campanha e 10 leads de teste', true, `campanha ${campaignId.slice(0, 8)}`);
 
     const payload = { auditId, lead: target, targetKeyword: MARKER_KEYWORD, interestCenter: target.coordinates, gridZoom: '15z', gridStepMeters: 500 };
-    await gmnRepository.createAuditJob(payload);
+    await gmnRepository.createAuditJob(scope, payload);
     check('INSERT: auditoria QUEUED (createAuditJob)', true, `auditoria ${auditId.slice(0, 8)}`);
 
     const { processAuditJob } = await import('@/workers/audit-worker');
     const progress: number[] = [];
-    const job = { id: 'g5-smoke', data: payload, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
+    const job = { id: auditId, data: { auditId }, updateProgress: async (value: unknown) => { progress.push((value as { percent: number }).percent); } };
     console.log = () => undefined; // os agentes registram JSON
     const first = await processAuditJob(job as never);
     const second = await processAuditJob(job as never); // job duplicado/reentregue
@@ -130,14 +132,14 @@ async function main(): Promise<void> {
     check('Worker: job duplicado é ignorado (claim CAS)', 'skipped' in second && second.skipped === true, JSON.stringify(second));
     check('Serper simulado (49 pontos), 0 chamadas externas', serperMockCalls === 49 && blocked.length === 0, `simulado ${serperMockCalls}, bloqueadas ${blocked.length}`);
 
-    const state = await gmnRepository.getAuditState(auditId);
+    const state = await gmnRepository.getAuditState(scope, auditId);
     const points = (state?.battlefield as { points?: unknown[] } | undefined)?.points?.length ?? 0;
     check('UPDATE: estado final COMPLETED com 49 pontos e PDF', state?.status === 'COMPLETED' && points === 49 && Boolean(state?.diagrammer), `status ${String(state?.status)}, pontos ${points}`);
-    const { data: auditRow } = await supabase.from('gmn_audits').select('created_at, updated_at').eq('id', auditId).maybeSingle();
+    const { data: auditRow } = await supabase.from('gmn_audits').select('created_at, updated_at').eq('organization_id', scope.organizationId).eq('id', auditId).maybeSingle();
     check('trigger updated_at disparou', Boolean(auditRow) && Date.parse(String(auditRow!.updated_at)) > Date.parse(String(auditRow!.created_at)), `${String(auditRow?.created_at)} → ${String(auditRow?.updated_at)}`);
-    const { data: rounds } = await supabase.from('gmn_battlefield_rounds').select('id').eq('audit_id', auditId);
+    const { data: rounds } = await supabase.from('gmn_battlefield_rounds').select('id').eq('organization_id', scope.organizationId).eq('audit_id', auditId);
     const roundId = rounds?.[0]?.id;
-    const { count: pointCount } = roundId ? await supabase.from('gmn_battlefield_points').select('id', { count: 'exact', head: true }).eq('round_id', roundId) : { count: 0 };
+    const { count: pointCount } = roundId ? await supabase.from('gmn_battlefield_points').select('id', { count: 'exact', head: true }).eq('organization_id', scope.organizationId).eq('round_id', roundId) : { count: 0 };
     check('INSERT: 1 rodada e 49 pontos do Battlefield', (rounds ?? []).length === 1 && pointCount === 49, `rodadas ${(rounds ?? []).length}, pontos ${String(pointCount)}`);
   } catch (error: unknown) {
     fatal = error instanceof Error ? error.message : String(error);

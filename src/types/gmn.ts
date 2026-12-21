@@ -568,7 +568,8 @@ export interface CompleteAuditDossier {
   readonly completedAt: string;
 }
 
-export interface BullMQAuditJobPayload {
+/** O que o Maestro executa. Montado sempre do banco (`GmnRepository.getAuditRunInput`), nunca do job da fila. */
+export interface AuditRunInput {
   readonly auditId: string;
   readonly lead: FrontierLead;
   readonly targetKeyword: string;
@@ -578,6 +579,9 @@ export interface BullMQAuditJobPayload {
   };
   readonly gridZoom: string;
   readonly gridStepMeters: number;
-  /** Retomada explícita: reaproveita Reputação, Vitrine e Battlefield já persistidos (sem novas consultas pagas). */
-  readonly resume?: boolean;
+}
+
+/** Job da fila: só aponta a auditoria. Conta, empresa, palavra-chave e grade são lidas do banco por quem processa. */
+export interface AuditQueueJob {
+  readonly auditId: string;
 }
