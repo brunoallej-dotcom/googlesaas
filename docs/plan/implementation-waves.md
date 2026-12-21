@@ -822,7 +822,7 @@ Motivos:
 
 ## SaaS multi-cliente v1 (S0–S7)
 
-> Spec de origem: `docs/specs/saas-multi-tenant-v1.md` (21/12/2026, **proposta; aguarda aprovação do responsável**). ADR-0005 e modelo de
+> Spec de origem: `docs/specs/saas-multi-tenant-v1.md` (21/12/2026, **aprovada pelo responsável em 21/12/2026**). ADR-0005 e modelo de
 > ameaças `docs/security/threats/saas-multi-tenant.md`. Os critérios de aceite são os **MT-01 a MT-22** da spec §6 (revisão 2). Tudo roda primeiro
 > na **homologação** (laboratório Supabase); **produção só com autorização do responsável**, em decisão própria depois da S7.
 
@@ -837,14 +837,14 @@ Motivos:
 - **wk3** (pequeno e isolado): conferências mecânicas, como a lista `test` do `package.json`, nomes de arquivos e textos de tela em pt-BR.
 - **Regra de aceite por fatia:** CI verde no commit exato, relatório do wk1 sem achado aberto de severidade alta, matriz do wk2 sem lacuna.
   Saída de worker é informação, não aprovação: o manager confere no código antes de repetir.
-- **Nada é aprovado, mesclado em produção, implantado ou migrado em produção sem o responsável ver antes.**
+- **Nada é aprovado, implantado ou migrado em produção sem o responsável ver antes.** Merge de PR de documentação ou de código já visto por ele, com CI verde, é do manager.
 
 ### Tabela
 
 | Onda | Entrega | Depende de | Paralela com | Tamanho estimado* | Status |
 |---|---|---|---|---|---|
-| S0 | Fundação documental: spec, ADR-0005, modelo de ameaças, este plano, índices; `CLAUDE.md` e `NOTES.md` deixam de dizer "não é SaaS" | — | — | 1 PR, docs | 🟡 em revisão (este PR) |
-| S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 aprovada | S6 | 2 PRs, 3 a 5 h | ⬜ |
+| S0 | Fundação documental: spec, ADR-0005, modelo de ameaças, este plano, índices; `CLAUDE.md` e `NOTES.md` deixam de dizer "não é SaaS" | — | — | 1 PR, docs | ✅ aprovada em 21/12/2026 (PR #93) |
+| S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 | S6 | 2 PRs, 3 a 5 h | ⬜ |
 | S2 | Isolamento dos dados: migração `006` (`organization_id` e chaves estrangeiras compostas), repositório exige `TenantScope`, cache em memória fora da leitura, rotas de cliente com `no-store`, PDFs por conta, trava e dedupe por conta, Worker que reconstrói o job do banco, teste de varredura (MT-11) | S1 | S3 (parte do banco) | 4 PRs (S2a banco, cache e prospecção; S2b auditoria, fila e Worker; S2c PDFs; S2d varredura e fechamento), 6 a 10 h | ⬜ |
 | S3 | Cotas com teto rígido: `usage_events`, `reserve_usage` atômica, `start_audit` (auditoria e reserva na mesma transação), reserva **antes de cada chamada paga** no Worker, liquidação e estorno, varredura de reservas órfãs, DataForSEO desligado no modo SaaS, limites por conta | S1; encaixa no enqueue da S2b | S2a | 3 PRs, 5 a 8 h | ⬜ |
 | S4 | Console do operador: criar conta e usuário, senha de uso único, limites, bloquear e desbloquear, consumo e alertas | S1 e S3 | S5 | 2 PRs, 3 a 5 h | ⬜ |

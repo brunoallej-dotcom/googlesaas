@@ -1,8 +1,8 @@
 # 0005. Isolamento por conta no SaaS: banco compartilhado, escopo vindo da sessão e repositório tipado
 
 - **Date**: 2026-12-21
-- **Status**: Proposed (aguardando aprovação do responsável)
-- **Deciders**: responsável pelo projeto (a decidir); proposta do manager
+- **Status**: Accepted (2026-12-21, com a aprovação da spec `saas-multi-tenant-v1.md`)
+- **Deciders**: responsável pelo projeto (aprovou a spec em 21/12/2026); proposta do manager
 - **Tags**: architecture, security, saas, multi-tenant
 
 ## Context

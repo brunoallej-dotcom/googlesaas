@@ -1,6 +1,6 @@
 # GMN Intelligence Platform: notas do projeto
 
-Uso **interno** (não é SaaS). Documentação detalhada por fase em `docs/`. Última atualização: 20/11/2026 (**Onda 6C ENCERRADA** em 16/11/2026; **P1 em andamento**: W0–W3 concluídas; **R1 e W4 em fatias** (R1 e W4 completas: R1.1–R1.6 e W4.1–W4.6 na `main`; spec dos portões de produção fora do P1 na `main`, #51; **G0 concluída**: decisões D-G0-1 a D-G0-12, ADR-0003, D5 não autorizada); correção antecipada do defeito RL-32 do livro; repositório **público** desde 17/11/2026, com proteções; plano em `docs/plan/implementation-waves.md`; ver o fim do arquivo).
+Uso **interno hoje**; o produto vai virar **SaaS multi-cliente** (spec aprovada em 21/12/2026, ondas S1–S7 abaixo). Documentação detalhada por fase em `docs/`. Última atualização: 20/11/2026 (**Onda 6C ENCERRADA** em 16/11/2026; **P1 em andamento**: W0–W3 concluídas; **R1 e W4 em fatias** (R1 e W4 completas: R1.1–R1.6 e W4.1–W4.6 na `main`; spec dos portões de produção fora do P1 na `main`, #51; **G0 concluída**: decisões D-G0-1 a D-G0-12, ADR-0003, D5 não autorizada); correção antecipada do defeito RL-32 do livro; repositório **público** desde 17/11/2026, com proteções; plano em `docs/plan/implementation-waves.md`; ver o fim do arquivo).
 
 ## Baseline Git local e versão (28/10/2026)
 - **Atualização 07/11/2026:** o repositório agora tem o remoto `origin` (`https://github.com/brunoallej-dotcom/googlesaas.git`); os PRs #1 (`765a93a`, Onda 6B), #2 (`24c19e9`, Onda 6C) e #3 (`7013b2a`, bootstrap/CI/Node 22) estão mergeados na `main`; tag `v1.0.1` mantida. O texto abaixo ("sem remote") é o registro histórico de 28/10/2026.
@@ -411,11 +411,11 @@ Endurecimento de código (antes de expor): bypass `GMN_AUTH_DISABLED` desligado 
 ## Roadmap SaaS multi-cliente (espelho de `docs/plan/implementation-waves.md`)
 
 Decisão do responsável em 21/12/2026: o produto será vendido como SaaS (cada cliente faz buscas, auditorias e relatórios, vendo só o que é seu;
-cobrança por fora no começo). Spec `docs/specs/saas-multi-tenant-v1.md` (**proposta, aguarda aprovação**). Hoje o sistema continua sendo de um operador só.
+cobrança por fora no começo). Spec `docs/specs/saas-multi-tenant-v1.md` (**aprovada em 21/12/2026**, perguntas Q1 a Q11 decididas como recomendadas). Hoje o sistema continua sendo de um operador só, até a S2.
 
 | Onda | Entrega | Status |
 |---|---|---|
-| S0 | Spec, ADR-0005, modelo de ameaças e plano | 🟡 em revisão |
+| S0 | Spec, ADR-0005, modelo de ameaças e plano | ✅ (PR #93) |
 | S1 | Contas e identidade | ⬜ |
 | S2 | Isolamento dos dados por conta | ⬜ |
 | S3 | Cotas de consumo | ⬜ |

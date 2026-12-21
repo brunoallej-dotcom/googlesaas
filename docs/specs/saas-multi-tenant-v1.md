@@ -1,7 +1,7 @@
 # Spec: SaaS multi-cliente, primeira versão (contas, isolamento, limites de consumo)
 
-- **Status:** PROPOSTA de 21/12/2026 (revisão 2, depois da revisão independente de três workers), **aguardando aprovação do responsável**.
-  Nada daqui foi implementado.
+- **Status:** **APROVADA pelo responsável em 21/12/2026** (revisão 2, depois da revisão independente de três workers), com as recomendações do §11
+  aceitas como decisões Q1 a Q11. Implementação por ondas S1 a S7; nada foi implementado ainda.
 - **Origem:** decisão do responsável em 21/12/2026: o produto será vendido como SaaS; cada cliente faz sozinho buscas, auditorias e
   relatórios, e vê só o que é dele. Cobrança por fora (Pix ou boleto, à mão) na primeira versão.
 - **Plano de ondas:** `docs/plan/implementation-waves.md`, seção "SaaS multi-cliente v1 (S0–S7)".
@@ -280,9 +280,9 @@ Cada item vira ao menos um teste automático. Os testes usam **duas contas fict�
 - **Compatibilidade:** rotas e telas do operador seguem iguais; o operador entra de novo uma vez (cookie `v: 2`); respostas de rotas de cliente
   ganham apenas o filtro por conta.
 
-## 11. Perguntas abertas (para o responsável)
+## 11. Decisões do responsável (21/12/2026: "aprovada", com as recomendações abaixo)
 
-| # | Pergunta | Recomendação do manager |
+| # | Pergunta | Decisão (recomendação aprovada) |
 |---|---|---|
 | Q1 | Auditoria que falha gasta a cota do cliente? | Não, se falhou antes de qualquer chamada paga; se já gastou chamadas, só a sobra da base volta |
 | Q2 | Reaproveitar o resultado de outra conta para a mesma empresa (economiza chamadas)? | Não na versão 1: isola e evita vazar que um cliente auditou aquela empresa |
@@ -293,7 +293,7 @@ Cada item vira ao menos um teste automático. Os testes usam **duas contas fict�
 | Q7 | Limites do plano inicial | O responsável define (por exemplo, 10 auditorias e 30 buscas por mês); o preço fica fora do sistema. O limite de chamadas deve ser maior que auditorias × 49 para sobrar margem de nova tentativa |
 | Q8 | Termos de uso e política de privacidade | Rascunho meu na S6; **revisão por advogado antes do primeiro cliente** |
 | Q9 | Manter o provedor alternativo DataForSEO desligado no SaaS? | Sim (regra "sem novos serviços pagos") |
-| Q10 | Atualizar `CLAUDE.md` e `NOTES.md` ("ferramenta interna, não é SaaS") | Sim, depois da sua aprovação desta spec |
+| Q10 | Atualizar `CLAUDE.md` e `NOTES.md` ("ferramenta interna, não é SaaS") | Sim (feito na S0) |
 | Q11 | Faltou saldo no meio de uma auditoria: terminar com os pontos que faltam marcados "sem leitura" ou pausar? | Terminar com cobertura menor e aviso: pausar exigiria retomada parcial do Campo de Batalha, que hoje não existe (`audit-liveness.ts:28-33`) |
 
 ## 12. Referências
