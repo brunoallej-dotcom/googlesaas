@@ -1,9 +1,9 @@
 name: saas-migration
 
-# Migração proposta das contas do SaaS (supabase/proposed/005_saas_accounts.sql) e a reversão dela, executadas de verdade num
-# PostgreSQL do Supabase descartável (supabase/proposed/local-test/saas-run.sh), sobre o esquema atual (001 e 002), com e sem a 003.
+# Migrações propostas do SaaS (supabase/proposed/005_saas_accounts.sql e 006_saas_tenant_data.sql) e as reversões, executadas de verdade
+# num PostgreSQL do Supabase descartável (supabase/proposed/local-test/saas-run.sh), sobre o esquema atual (001 e 002), com e sem a 003.
 # Workflow próprio, fora do ci.yml (não mexe nos checks obrigatórios). Sem secrets; o contêiner do banco roda com --network none.
-# A saída deste job no SHA exato da 005 é evidência obrigatória antes de o responsável autorizar a aplicação (spec do SaaS §10).
+# A saída deste job no SHA exato das duas é evidência obrigatória antes de o responsável autorizar a aplicação (spec do SaaS §10).
 on:
   pull_request:
     branches: [main]
@@ -11,6 +11,7 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/proposed/003*'
       - 'supabase/proposed/005*'
+      - 'supabase/proposed/006*'
       - 'supabase/proposed/local-test/saas-run.sh'
       - '.github/workflows/saas-migration.yml'
   push:
@@ -19,6 +20,7 @@ on:
       - 'supabase/migrations/**'
       - 'supabase/proposed/003*'
       - 'supabase/proposed/005*'
+      - 'supabase/proposed/006*'
       - 'supabase/proposed/local-test/saas-run.sh'
       - '.github/workflows/saas-migration.yml'
 
@@ -42,7 +44,7 @@ jobs:
         with: { persist-credentials: false }
       - name: Pull the Postgres image by digest
         run: docker pull "$SAAS_PG_IMAGE"
-      - name: Migration 005 and rollback (container without network)
+      - name: Migrations 005 and 006 with rollbacks (container without network)
         run: |
           set -o pipefail
           bash supabase/proposed/local-test/saas-run.sh "$SAAS_PG_IMAGE" 2>&1 | tee "$RUNNER_TEMP/saas-run.log"
@@ -55,7 +57,7 @@ jobs:
             echo "- commit: \`$GITHUB_SHA\`"
             echo "- imagem: \`$SAAS_PG_IMAGE\`"
             echo '```'
-            sha256sum supabase/migrations/*.sql supabase/proposed/003_rls_hardening.sql supabase/proposed/005_*.sql supabase/proposed/local-test/saas-run.sh
+            sha256sum supabase/migrations/*.sql supabase/proposed/003_rls_hardening.sql supabase/proposed/005_*.sql supabase/proposed/006_*.sql supabase/proposed/local-test/saas-run.sh
             echo '```'
             echo "- resultado: $(grep -E '^(TODOS OS|FALHOU)' "$RUNNER_TEMP/saas-run.log" 2>/dev/null | tail -1 || echo 'sem saída')"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,12 +1,15 @@
 import { Worker, type Job } from 'bullmq';
 import { loadEnvConfig } from '@next/env';
-import type { BullMQAuditJobPayload, CompleteAuditDossier } from '@/types/gmn';
+import type { AuditQueueJob, AuditRunInput, CompleteAuditDossier } from '@/types/gmn';
+import { scopeForAudit } from '@/lib/accounts/audit-scope';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
 import { getRedisConnection } from '@/lib/redis';
 import { StructuredLogger } from '@/lib/logger';
 import { maestroOrchestrator } from '@/agents/maestro-orchestrator';
-import { GMN_AUDIT_QUEUE_NAME } from '@/queues/audit-queue';
+import { GMN_AUDIT_QUEUE_NAME, isJobOfAudit } from '@/queues/audit-queue';
 import { gmnRepository } from '@/lib/supabase';
 import { writeWorkerHeartbeat } from '@/lib/audit-coordinator';
+import { isUuid } from '@/lib/uuid';
 import { getCoordinationStore } from '@/lib/worker-signal';
 
 // The standalone tsx process does not load .env.local by default.
@@ -18,43 +21,83 @@ const logger = new StructuredLogger('MAESTRO');
  * Worker dedicado BullMQ para processar as auditorias em background
  * sem bloquear ou causar timeout nas requisições HTTP do Next.js.
  */
-export type AuditJobResult = CompleteAuditDossier | { readonly skipped: true; readonly reason: string };
+export type AuditJobResult =
+  // O BullMQ guarda este retorno no Redis: só identificação e estado, nunca o dossiê do cliente.
+  | { readonly auditId: string; readonly status: CompleteAuditDossier['status'] }
+  | { readonly skipped: true; readonly reason: string };
+
+/** Falhou antes de reivindicar a auditoria: ela pode estar sendo executada, legitimamente, por outro job. */
+class UnclaimedAuditError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'UnclaimedAuditError';
+  }
+}
 
 export function workerConcurrency(env: Readonly<Record<string, string | undefined>> = process.env): number {
   const value = Number(env.GMN_WORKER_CONCURRENCY);
   return Number.isInteger(value) && value >= 1 && value <= 10 ? value : 3;
 }
 
+export interface AuditJobDependencies {
+  readonly scopeOf: (auditId: string) => Promise<TenantScope | null>;
+  readonly load: (scope: TenantScope, auditId: string) => Promise<AuditRunInput | null>;
+  readonly claim: (scope: TenantScope, auditId: string) => Promise<boolean>;
+  readonly run: typeof maestroOrchestrator.runAuditPipeline;
+  readonly markFailed: (scope: TenantScope, auditId: string, message: string) => Promise<void>;
+  readonly failUnclaimed: (scope: TenantScope, auditId: string, message: string) => Promise<boolean>;
+}
+
+const productionDependencies: AuditJobDependencies = {
+  scopeOf: scopeForAudit,
+  load: (scope, auditId) => gmnRepository.getAuditRunInput(scope, auditId),
+  claim: (scope, auditId) => gmnRepository.claimAudit(scope, auditId),
+  run: (...args) => maestroOrchestrator.runAuditPipeline(...args),
+  markFailed: (scope, auditId, message) => gmnRepository.markAuditFailed(scope, auditId, message),
+  failUnclaimed: (scope, auditId, message) => gmnRepository.failUnclaimedAudit(scope, auditId, message),
+};
+
+/** Do job só se aproveita o identificador da auditoria, e só se for o mesmo que deu nome ao job; qualquer outro campo é ignorado. */
+function auditIdOf(job: { readonly id?: string | undefined; readonly data?: unknown } | undefined): string | null {
+  const auditId = (job?.data as { auditId?: unknown } | null | undefined)?.auditId;
+  return typeof auditId === 'string' && isUuid(auditId) && isJobOfAudit(job?.id, auditId) ? auditId : null;
+}
+
+/** Resolve a conta, carrega os dados e reivindica. Devolve o motivo quando não há nada a executar. */
+async function prepareAudit(auditId: string, deps: Pick<AuditJobDependencies, 'scopeOf' | 'load' | 'claim'>): Promise<{ readonly scope: TenantScope; readonly input: AuditRunInput } | string> {
+  const scope = await deps.scopeOf(auditId);
+  if (!scope) return 'AUDIT_NOT_FOUND';
+  const input = await deps.load(scope, auditId);
+  if (!input) throw new Error('Dados da auditoria incompletos no banco; nada foi consultado.');
+  return (await deps.claim(scope, auditId)) ? { scope, input } : 'AUDIT_NOT_QUEUED';
+}
+
 /**
- * Processa um job. A auditoria é REIVINDICADA de forma atômica (QUEUED → RUNNING): se outro Worker,
- * um job duplicado ou uma reentrega chegar depois, ele não executa nada, então nenhuma consulta
- * paga é repetida.
+ * Processa um job. Conta, empresa, palavra-chave, centro e grade vêm do BANCO, pela linha da auditoria. Ela é REIVINDICADA de forma
+ * atômica (QUEUED → RUNNING): se outro Worker, um job duplicado ou uma reentrega chegar depois, ele não executa nada, então nenhuma
+ * consulta paga é repetida.
  */
 export async function processAuditJob(
-  job: Pick<Job<BullMQAuditJobPayload>, 'id' | 'data' | 'updateProgress'>,
-  deps: {
-    readonly claim: (auditId: string) => Promise<boolean>;
-    readonly run: typeof maestroOrchestrator.runAuditPipeline;
-  } = { claim: (id) => gmnRepository.claimAudit(id), run: (...args) => maestroOrchestrator.runAuditPipeline(...args) }
+  job: Pick<Job<AuditQueueJob>, 'id' | 'data' | 'updateProgress'>,
+  deps: Omit<AuditJobDependencies, 'markFailed' | 'failUnclaimed'> = productionDependencies
 ): Promise<AuditJobResult> {
-  const { auditId } = job.data;
-  if (!(await deps.claim(auditId))) {
-    logger.warn('Job ignorado: a auditoria já foi reivindicada, concluída ou falhou (nenhuma consulta feita)', {
-      auditId,
-      jobId: job.id,
-      stage: 'claim',
-      status: 'SKIPPED',
-    });
-    return { skipped: true, reason: 'AUDIT_NOT_QUEUED' };
-  }
-  logger.info(`Worker BullMQ iniciou processamento do job ${job.id}`, {
-    auditId,
-    placeId: job.data.lead.placeId,
-    resume: Boolean(job.data.resume),
+  const skip = (reason: string, auditId: string | null): AuditJobResult => {
+    logger.warn('Job ignorado: nenhuma consulta feita', { auditId, jobId: job.id, stage: 'claim', status: 'SKIPPED', reason });
+    return { skipped: true, reason };
+  };
+  const auditId = auditIdOf(job);
+  if (!auditId) return skip('INVALID_JOB', null);
+  const prepared = await prepareAudit(auditId, deps).catch((error: unknown) => {
+    throw new UnclaimedAuditError(error instanceof Error ? error.message : String(error), { cause: error });
   });
-  return deps.run(job.data, async (percent, stageLabel) => {
+  if (typeof prepared === 'string') return skip(prepared, auditId);
+  const { scope, input } = prepared;
+
+  logger.info(`Worker BullMQ iniciou processamento do job ${job.id}`, { auditId, organizationId: scope.organizationId, placeId: input.lead.placeId });
+  const { status } = await deps.run(scope, input, async (percent, stageLabel) => {
     await job.updateProgress({ percent, stageLabel });
   });
+  return { auditId, status };
 }
 
 /**
@@ -63,11 +106,11 @@ export async function processAuditJob(
  * para sempre. Estados finais não regridem (uma auditoria já concluída continua concluída).
  */
 export async function handleJobFailure(
-  job: { readonly id?: string | undefined; readonly data?: { readonly auditId?: string } } | undefined,
+  job: { readonly id?: string | undefined; readonly data?: unknown } | undefined,
   error: Error,
-  markFailed: (auditId: string, message: string) => Promise<void> = (id, message) => gmnRepository.markAuditFailed(id, message)
+  deps: Pick<AuditJobDependencies, 'scopeOf' | 'markFailed' | 'failUnclaimed'> = productionDependencies
 ): Promise<void> {
-  const auditId = job?.data?.auditId;
+  const auditId = auditIdOf(job);
   logger.error(`Job BullMQ ${job?.id ?? 'unknown'} falhou: ${error.message}`, {
     auditId,
     stage: 'job',
@@ -76,7 +119,10 @@ export async function handleJobFailure(
   });
   if (!auditId) return;
   try {
-    await markFailed(auditId, error.message);
+    const scope = await deps.scopeOf(auditId);
+    if (!scope) return;
+    if (error instanceof UnclaimedAuditError) await deps.failUnclaimed(scope, auditId, error.message);
+    else await deps.markFailed(scope, auditId, error.message);
   } catch (persistError: unknown) {
     logger.error('Não foi possível registrar a falha da auditoria', {
       auditId,
@@ -85,11 +131,11 @@ export async function handleJobFailure(
   }
 }
 
-export function startAuditWorker(): Worker<BullMQAuditJobPayload, AuditJobResult> {
+export function startAuditWorker(): Worker<AuditQueueJob, AuditJobResult> {
   const concurrency = workerConcurrency();
-  const worker = new Worker<BullMQAuditJobPayload, AuditJobResult>(
+  const worker = new Worker<AuditQueueJob, AuditJobResult>(
     GMN_AUDIT_QUEUE_NAME,
-    async (job: Job<BullMQAuditJobPayload>): Promise<AuditJobResult> => {
+    async (job: Job<AuditQueueJob>): Promise<AuditJobResult> => {
 
       return processAuditJob(job);
     },

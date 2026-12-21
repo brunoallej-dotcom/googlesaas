@@ -8,6 +8,7 @@ import type {
   GridPointVisualTier,
 } from '@/types/gmn';
 import { executeWithRetry, mapWithConcurrency } from '@/lib/resilience';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
 import { StructuredLogger } from '@/lib/logger';
 import { gmnRepository } from '@/lib/supabase';
 import { computeTerritoryRankMetrics } from '@/lib/battlefield-metrics';
@@ -122,6 +123,7 @@ export class BattlefieldAgent {
   }
 
   public async executeBattlefieldGrid(params: {
+    readonly scope: TenantScope;
     readonly auditId: string;
     readonly lead: FrontierLead;
     readonly rawKeyword: string;
@@ -231,6 +233,7 @@ export class BattlefieldAgent {
     };
     // Só compara com rodadas compatíveis (mesma grade, cobertura e dados reais).
     const candidates = await gmnRepository.getBattlefieldRoundCandidates(
+      params.scope,
       params.lead.placeId,
       pureKeyword
     );
@@ -283,7 +286,7 @@ export class BattlefieldAgent {
       providerFailures,
     };
 
-    await gmnRepository.saveBattlefieldRound(params.auditId, params.lead.id, metrics);
+    await gmnRepository.saveBattlefieldRound(params.scope, params.auditId, params.lead.id, metrics);
 
     return metrics;
   }

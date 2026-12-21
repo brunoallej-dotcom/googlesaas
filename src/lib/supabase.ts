@@ -1,10 +1,13 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { z } from 'zod';
 import type {
   AuditPipelineStage,
   AgentName,
+  AuditRunInput,
   BattlefieldMetrics,
   FrontierLead,
   JudgeTechnicalSheet,
+  LeadFieldProvenance,
   ProspectingOutput,
   ReputationMetrics,
   ReviewerAuditResult,
@@ -12,8 +15,8 @@ import type {
   StrategistOutput,
   VitrineMetrics,
   DiagrammerOutput,
-  BullMQAuditJobPayload,
 } from '@/types/gmn';
+import type { TenantScope } from './accounts/tenant-scope';
 import { StructuredLogger } from './logger';
 import { normalizeAuditKeyword, normalizeAuditRow, selectLatestCompletedAudits } from './audit-state';
 import type { ExistingAuditSummary } from './audit-liveness';
@@ -22,29 +25,22 @@ import type { HealthReport } from './system-health';
 import type { RoundSnapshot } from './history-compat';
 
 /**
- * Repositório PostgreSQL (Supabase) com fallback automático em memória
- * quando executado em modo de desenvolvimento local sem credenciais externas.
+ * Dados em memória, SÓ para o desenvolvimento sem Supabase, separados por conta. Com o banco configurado nada é gravado nem lido aqui: o
+ * estado de um processo nunca responde por outra conta nem por outro processo.
  */
-const memoryStore = {
-  campaigns: new Map<string, ProspectingOutput>(),
-  leads: new Map<string, FrontierLead>(),
-  audits: new Map<string, Record<string, unknown>>(),
-  battlefieldHistoryByPlaceAndKeyword: new Map<
-    string,
-    Array<{
-      roundId: string;
-      executedAt: string;
-      greenTop3Count: number;
-      averagePosition: number;
-      centerLat?: number;
-      centerLng?: number;
-      zoomLevel?: string;
-      stepMeters?: number;
-      validPointsCount?: number;
-      simulated?: boolean;
-    }>
-  >(),
-};
+interface LocalStore {
+  readonly campaigns: Map<string, ProspectingOutput>;
+  readonly leads: Map<string, FrontierLead>;
+  readonly audits: Map<string, Record<string, unknown>>;
+  readonly rounds: Map<string, readonly RoundSnapshot[]>;
+}
+const localStores = new Map<string, LocalStore>();
+
+function localStore({ organizationId }: TenantScope): LocalStore {
+  const store = localStores.get(organizationId) ?? { campaigns: new Map(), leads: new Map(), audits: new Map(), rounds: new Map() };
+  localStores.set(organizationId, store);
+  return store;
+}
 
 let supabaseAdminClient: SupabaseClient | null = null;
 
@@ -70,7 +66,19 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return supabaseAdminClient;
 }
 
+const FieldOrigin = z.enum(['COLLECTED', 'UNKNOWN']).optional();
+const FieldProvenance = z.object({
+  claimedByOwner: FieldOrigin,
+  rating: FieldOrigin,
+  totalReviews: FieldOrigin,
+  attributesCount: FieldOrigin,
+  servicesListedCount: FieldOrigin,
+  businessHoursConfigured: FieldOrigin,
+});
+
 function leadFromRow(data: Record<string, unknown>): FrontierLead {
+  // Lead anterior à migração `006` não tem procedência: os critérios já tratam a ausência de forma conservadora.
+  const provenance = FieldProvenance.safeParse(data.field_provenance);
   return {
       id: String(data.id),
       campaignId: String(data.campaign_id),
@@ -105,6 +113,7 @@ function leadFromRow(data: Record<string, unknown>): FrontierLead {
       servicesListedCount: Number(data.services_listed_count),
       descriptionText: data.description_text ? String(data.description_text) : null,
       createdAt: String(data.created_at),
+      ...(provenance.success ? { provenance: provenance.data as LeadFieldProvenance } : {}),
     };
 }
 
@@ -117,13 +126,22 @@ export interface SavedCampaignSummary {
   readonly createdAt: string;
 }
 
+/**
+ * Única porta para os dados de conta (ADR-0005). Toda função recebe o `TenantScope` da sessão ou da auditoria e TODO acesso filtra por
+ * `organization_id`: a chave de serviço ignora o RLS, então o filtro daqui é a barreira. Recurso de outra conta = recurso inexistente.
+ */
+/** A palavra-chave só se compara depois de normalizada, então a lista da empresa vem inteira (sem os relatórios) antes do filtro. */
+const MAX_AUDITS_PER_PLACE = 1000;
+/** Quantas auditorias da mesma palavra-chave têm a coleta conferida (os identificadores vão na URL da consulta). */
+const MAX_AUDITS_WITH_BATTLEFIELD = 50;
+
 export class GmnRepository {
   private readonly logger = new StructuredLogger('SYSTEM');
 
   /**
    * Salva a campanha de prospecção e os 10 leads de fronteira no PostgreSQL (Supabase).
    */
-  public async saveProspectingCampaign(output: ProspectingOutput): Promise<void> {
+  public async saveProspectingCampaign(scope: TenantScope, output: ProspectingOutput): Promise<void> {
     // Falhe antes de gravar qualquer campanha se a lista tiver duplicidades.
     const placeIds = output.leads.map((lead) => lead.placeId.trim());
     if (
@@ -134,16 +152,11 @@ export class GmnRepository {
       throw new Error('A prospecção precisa conter exatamente 10 leads com place_id válido e único.');
     }
 
-    const cacheResult = (): void => {
-      memoryStore.campaigns.set(output.campaignId, output);
-      for (const lead of output.leads) {
-        memoryStore.leads.set(lead.id, lead);
-      }
-    };
-
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      cacheResult();
+      const local = localStore(scope);
+      local.campaigns.set(output.campaignId, output);
+      for (const lead of output.leads) local.leads.set(lead.id, lead);
       this.logger.info('Campanha persistida no store local (Supabase não configurado no .env)', {
         campaignId: output.campaignId,
         leadsCount: output.leads.length,
@@ -153,6 +166,7 @@ export class GmnRepository {
 
     const { error: campaignError } = await supabase.from('prospecting_campaigns').insert({
       id: output.campaignId,
+      organization_id: scope.organizationId,
       city: output.city,
       state_code: output.stateCode,
       niche_keyword: output.nicheKeyword,
@@ -168,6 +182,7 @@ export class GmnRepository {
 
     const leadsRows = output.leads.map((lead) => ({
       id: lead.id,
+      organization_id: scope.organizationId,
       campaign_id: output.campaignId,
       place_id: lead.placeId,
       cid: lead.cid,
@@ -195,6 +210,7 @@ export class GmnRepository {
       attributes_count: lead.attributesCount,
       services_listed_count: lead.servicesListedCount,
       description_text: lead.descriptionText,
+      field_provenance: lead.provenance ?? null,
     }));
 
     const { error: leadsError } = await supabase.from('gmn_leads').insert(leadsRows);
@@ -203,6 +219,7 @@ export class GmnRepository {
       const { error: cleanupError } = await supabase
         .from('prospecting_campaigns')
         .delete()
+        .eq('organization_id', scope.organizationId)
         .eq('id', output.campaignId);
       if (cleanupError) {
         this.logger.warn('Falha ao remover campanha incompleta', {
@@ -212,18 +229,16 @@ export class GmnRepository {
       }
       throw new Error(`Erro ao persistir leads de fronteira no Supabase: ${leadsError.message}`);
     }
-
-    // O cache local só deve refletir dados confirmados no banco.
-    cacheResult();
   }
 
   /** Últimas auditorias com estado, duração e motivo de falha (para o diagnóstico; sem payloads). */
-  public async listRecentAuditActivity(limit = 8): Promise<HealthReport['recentAudits']> {
+  public async listRecentAuditActivity(scope: TenantScope, limit = 8): Promise<HealthReport['recentAudits']> {
     const supabase = getSupabaseAdmin();
     if (!supabase) return [];
     const { data, error } = await supabase
       .from('gmn_audits')
       .select('id, status, updated_at, started_at, completed_at, error_message')
+      .eq('organization_id', scope.organizationId)
       .order('updated_at', { ascending: false })
       .limit(Math.min(Math.max(1, limit), 20));
     if (error) throw new Error(`Falha ao consultar atividade recente: ${error.message}`);
@@ -241,16 +256,17 @@ export class GmnRepository {
   }
 
   /** Campanhas salvas mais recentes (somente leitura; nenhuma consulta externa). */
-  public async listRecentCampaigns(limit = 20): Promise<readonly SavedCampaignSummary[]> {
+  public async listRecentCampaigns(scope: TenantScope, limit = 20): Promise<readonly SavedCampaignSummary[]> {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      return [...memoryStore.campaigns.values()].slice(-limit).reverse().map((c) => ({
+      return [...localStore(scope).campaigns.values()].slice(-limit).reverse().map((c) => ({
         id: c.campaignId, city: c.city, stateCode: c.stateCode, nicheKeyword: c.nicheKeyword, totalCaptured: c.leads.length, createdAt: c.executedAt,
       }));
     }
     const { data, error } = await supabase
       .from('prospecting_campaigns')
       .select('id, city, state_code, niche_keyword, total_captured, created_at')
+      .eq('organization_id', scope.organizationId)
       .eq('status', 'COMPLETED')
       .order('created_at', { ascending: false })
       .limit(Math.min(Math.max(1, limit), 50));
@@ -266,15 +282,21 @@ export class GmnRepository {
   }
 
   /** Reabre uma campanha salva com seus leads, exatamente como foi capturada. */
-  public async getCampaignWithLeads(campaignId: string): Promise<ProspectingOutput | null> {
+  public async getCampaignWithLeads(scope: TenantScope, campaignId: string): Promise<ProspectingOutput | null> {
     const supabase = getSupabaseAdmin();
-    if (!supabase) return memoryStore.campaigns.get(campaignId) ?? null;
-    const { data: campaign, error } = await supabase.from('prospecting_campaigns').select('*').eq('id', campaignId).maybeSingle();
+    if (!supabase) return localStore(scope).campaigns.get(campaignId) ?? null;
+    const { data: campaign, error } = await supabase
+      .from('prospecting_campaigns')
+      .select('*')
+      .eq('organization_id', scope.organizationId)
+      .eq('id', campaignId)
+      .maybeSingle();
     if (error) throw new Error(`Falha ao consultar campanha: ${error.message}`);
     if (!campaign) return null;
     const { data: leads, error: leadsError } = await supabase
       .from('gmn_leads')
       .select('*')
+      .eq('organization_id', scope.organizationId)
       .eq('campaign_id', campaignId)
       .order('frontier_rank', { ascending: true });
     if (leadsError) throw new Error(`Falha ao consultar leads da campanha: ${leadsError.message}`);
@@ -290,72 +312,17 @@ export class GmnRepository {
     };
   }
 
-  public async getLeadById(leadId: string): Promise<FrontierLead | null> {
-    const cached = memoryStore.leads.get(leadId);
-    if (cached) {
-      return cached;
-    }
-
+  public async getLeadById(scope: TenantScope, leadId: string): Promise<FrontierLead | null> {
     const supabase = getSupabaseAdmin();
-    if (!supabase) {
-      return null;
-    }
-
+    if (!supabase) return localStore(scope).leads.get(leadId) ?? null;
     const { data, error } = await supabase
       .from('gmn_leads')
       .select('*')
+      .eq('organization_id', scope.organizationId)
       .eq('id', leadId)
-      .single();
-
-    if (error || !data) {
-      return null;
-    }
-
-    return leadFromRow(data as Record<string, unknown>);
-  }
-
-  /**
-   * Busca a última rodada histórica do Campo de Batalha para o mesmo perfil e palavra-chave
-   * para permitir rastreamento mensal de evolução no PDF (ex: de 3 para 11 pontos verdes).
-   */
-  public async getPreviousBattlefieldRound(
-    placeId: string,
-    pureKeyword: string
-  ): Promise<{
-    roundId: string;
-    executedAt: string;
-    greenTop3Count: number;
-    averagePosition: number;
-  } | null> {
-    const key = `${placeId}::${pureKeyword.toLowerCase().trim()}`;
-    const supabase = getSupabaseAdmin();
-
-    if (supabase) {
-      const { data, error } = await supabase
-        .from('gmn_battlefield_rounds')
-        .select('id, executed_at, green_top3_count, average_position')
-        .eq('place_id', placeId)
-        .eq('keyword_pure', pureKeyword.toLowerCase().trim())
-        .order('executed_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (!error && data) {
-        return {
-          roundId: String(data.id),
-          executedAt: String(data.executed_at),
-          greenTop3Count: Number(data.green_top3_count),
-          averagePosition: Number(data.average_position),
-        };
-      }
-    }
-
-    const localHistory = memoryStore.battlefieldHistoryByPlaceAndKeyword.get(key);
-    if (localHistory && localHistory.length > 0) {
-      return localHistory[localHistory.length - 1] ?? null;
-    }
-
-    return null;
+      .maybeSingle();
+    if (error) throw new Error(`Falha ao consultar lead: ${error.message}`);
+    return data ? leadFromRow(data as Record<string, unknown>) : null;
   }
 
   /**
@@ -363,79 +330,68 @@ export class GmnRepository {
    * da grade necessários para decidir se são comparáveis. Somente leitura.
    */
   public async getBattlefieldRoundCandidates(
+    scope: TenantScope,
     placeId: string,
     pureKeyword: string,
     limit = 5
   ): Promise<readonly RoundSnapshot[]> {
     const keyword = pureKeyword.toLowerCase().trim();
-    const key = `${placeId}::${keyword}`;
     const supabase = getSupabaseAdmin();
+    if (!supabase) return (localStore(scope).rounds.get(`${placeId}::${keyword}`) ?? []).slice(-limit).reverse();
 
-    if (supabase) {
-      const { data, error } = await supabase
-        .from('gmn_battlefield_rounds')
-        .select('id, executed_at, green_top3_count, average_position, center_lat, center_lng, zoom_level, step_meters, valid_points_count')
-        .eq('place_id', placeId)
-        .eq('keyword_pure', keyword)
-        .order('executed_at', { ascending: false })
-        .limit(limit);
-
-      if (!error && data) {
-        const rounds: RoundSnapshot[] = [];
-        for (const row of data) {
-          // Rodadas com líderes do fallback simulado nunca servem de base de comparação.
-          const { count } = await supabase
-            .from('gmn_battlefield_points')
-            .select('id', { count: 'exact', head: true })
-            .eq('round_id', row.id)
-            .like('leader_place_id', 'ChIJ\\_RIVAL\\_DOMINATOR\\_%');
-          rounds.push({
-            roundId: String(row.id),
-            executedAt: String(row.executed_at),
-            greenTop3Count: Number(row.green_top3_count),
-            averagePosition: Number(row.average_position),
-            centerLat: typeof row.center_lat === 'number' ? row.center_lat : null,
-            centerLng: typeof row.center_lng === 'number' ? row.center_lng : null,
-            zoomLevel: typeof row.zoom_level === 'string' ? row.zoom_level : null,
-            stepMeters: typeof row.step_meters === 'number' ? row.step_meters : null,
-            validPointsCount: typeof row.valid_points_count === 'number' ? row.valid_points_count : null,
-            simulated: (count ?? 0) > 0,
-          });
-        }
-        return rounds;
-      }
+    const { data, error } = await supabase
+      .from('gmn_battlefield_rounds')
+      .select('id, executed_at, green_top3_count, average_position, center_lat, center_lng, zoom_level, step_meters, valid_points_count')
+      .eq('organization_id', scope.organizationId)
+      .eq('place_id', placeId)
+      .eq('keyword_pure', keyword)
+      .order('executed_at', { ascending: false })
+      .limit(limit);
+    if (error) {
+      // Isto roda depois da coleta paga: sem o histórico a auditoria segue e só não mostra a evolução.
+      this.logger.warn('Rodadas anteriores indisponíveis; a auditoria segue sem comparação', { errorCode: error.code });
+      return [];
     }
 
-    return (memoryStore.battlefieldHistoryByPlaceAndKeyword.get(key) ?? [])
-      .slice()
-      .reverse()
-      .slice(0, limit)
-      .map((entry) => ({
-        roundId: entry.roundId,
-        executedAt: entry.executedAt,
-        greenTop3Count: entry.greenTop3Count,
-        averagePosition: entry.averagePosition,
-        centerLat: entry.centerLat ?? null,
-        centerLng: entry.centerLng ?? null,
-        zoomLevel: entry.zoomLevel ?? null,
-        stepMeters: entry.stepMeters ?? null,
-        validPointsCount: entry.validPointsCount ?? null,
-        simulated: entry.simulated ?? false,
-      }));
+    const rounds: RoundSnapshot[] = [];
+    for (const row of data ?? []) {
+      // Rodadas com líderes do fallback simulado nunca servem de base de comparação.
+      const { count } = await supabase
+        .from('gmn_battlefield_points')
+        .select('id', { count: 'exact', head: true })
+        .eq('organization_id', scope.organizationId)
+        .eq('round_id', row.id)
+        .like('leader_place_id', 'ChIJ\\_RIVAL\\_DOMINATOR\\_%');
+      rounds.push({
+        roundId: String(row.id),
+        executedAt: String(row.executed_at),
+        greenTop3Count: Number(row.green_top3_count),
+        averagePosition: Number(row.average_position),
+        centerLat: typeof row.center_lat === 'number' ? row.center_lat : null,
+        centerLng: typeof row.center_lng === 'number' ? row.center_lng : null,
+        zoomLevel: typeof row.zoom_level === 'string' ? row.zoom_level : null,
+        stepMeters: typeof row.step_meters === 'number' ? row.step_meters : null,
+        validPointsCount: typeof row.valid_points_count === 'number' ? row.valid_points_count : null,
+        simulated: (count ?? 0) > 0,
+      });
+    }
+    return rounds;
   }
 
   /**
    * Salva a rodada atual do Campo de Batalha e todos os 49 pontos na tabela relacional.
    */
   public async saveBattlefieldRound(
+    scope: TenantScope,
     auditId: string,
     leadId: string,
     metrics: BattlefieldMetrics
   ): Promise<void> {
-    const key = `${metrics.placeId}::${metrics.pureKeyword.toLowerCase().trim()}`;
-    const cacheRound = (): void => {
-      const existing = memoryStore.battlefieldHistoryByPlaceAndKeyword.get(key) ?? [];
-      existing.push({
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      const { rounds } = localStore(scope);
+      const key = `${metrics.placeId}::${metrics.pureKeyword.toLowerCase().trim()}`;
+      const round: RoundSnapshot = {
         roundId: metrics.roundId,
         executedAt: metrics.executedAt,
         greenTop3Count: metrics.greenTop3Count,
@@ -446,18 +402,14 @@ export class GmnRepository {
         stepMeters: metrics.stepMeters,
         validPointsCount: metrics.validPointsCount,
         simulated: metrics.dataOrigin === 'SIMULATED',
-      });
-      memoryStore.battlefieldHistoryByPlaceAndKeyword.set(key, existing);
-    };
-
-    const supabase = getSupabaseAdmin();
-    if (!supabase) {
-      cacheRound();
+      };
+      rounds.set(key, [...(rounds.get(key) ?? []), round]);
       return;
     }
 
     const { error: roundError } = await supabase.from('gmn_battlefield_rounds').insert({
       id: metrics.roundId,
+      organization_id: scope.organizationId,
       audit_id: auditId,
       lead_id: leadId,
       place_id: metrics.placeId,
@@ -490,6 +442,7 @@ export class GmnRepository {
     }
 
     const pointRows = metrics.points.map((pt) => ({
+      organization_id: scope.organizationId,
       round_id: metrics.roundId,
       point_index: pt.pointIndex,
       row_index: pt.rowIndex,
@@ -515,6 +468,7 @@ export class GmnRepository {
       const { error: cleanupError } = await supabase
         .from('gmn_battlefield_rounds')
         .delete()
+        .eq('organization_id', scope.organizationId)
         .eq('id', metrics.roundId);
       if (cleanupError) {
         this.logger.error('Nao foi possivel remover rodada incompleta', {
@@ -525,14 +479,13 @@ export class GmnRepository {
       }
       throw new Error(`Erro ao persistir os 49 pontos da matriz: ${pointsError.message}`);
     }
-    cacheRound();
   }
 
   /**
    * Create the required gmn_audits row before enqueuing the worker.
    * Battlefield rounds have a foreign key to this row.
    */
-  public async createAuditJob(payload: BullMQAuditJobPayload): Promise<void> {
+  public async createAuditJob(scope: TenantScope, payload: AuditRunInput): Promise<void> {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
       throw new Error('Supabase nao configurado. O processamento em Worker requer persistencia compartilhada.');
@@ -540,6 +493,7 @@ export class GmnRepository {
 
     const { error } = await supabase.from('gmn_audits').insert({
       id: payload.auditId,
+      organization_id: scope.organizationId,
       lead_id: payload.lead.id,
       place_id: payload.lead.placeId,
       bullmq_job_id: payload.auditId,
@@ -557,19 +511,13 @@ export class GmnRepository {
     if (error) {
       throw new Error(`Falha ao criar auditoria no Supabase: ${error.message}`);
     }
-
-    memoryStore.audits.set(payload.auditId, {
-      auditId: payload.auditId,
-      status: 'QUEUED',
-      progressPercent: 5,
-      currentAgent: 'MAESTRO',
-    });
   }
 
   /**
    * Atualiza o progresso e os payloads parciais da auditoria controlada pelo Maestro.
    */
   public async updateAuditProgress(
+    scope: TenantScope,
     auditId: string,
     stage: AuditPipelineStage,
     progressPercent: number,
@@ -586,27 +534,11 @@ export class GmnRepository {
       errorMessage?: string;
     }
   ): Promise<void> {
-    const currentRecord = memoryStore.audits.get(auditId) ?? {};
-    const updatedRecord: Record<string, unknown> = {
-      ...currentRecord,
-      auditId,
-      status: stage,
-      progressPercent,
-      currentAgent,
-      updatedAt: new Date().toISOString(),
-      ...(partialData?.reputation ? { reputation: partialData.reputation } : {}),
-      ...(partialData?.vitrine ? { vitrine: partialData.vitrine } : {}),
-      ...(partialData?.battlefield ? { battlefield: partialData.battlefield } : {}),
-      ...(partialData?.rivals ? { rivals: partialData.rivals } : {}),
-      ...(partialData?.judge ? { judge: partialData.judge } : {}),
-      ...(partialData?.strategist ? { strategist: partialData.strategist } : {}),
-      ...(partialData?.reviewerLogs ? { reviewerLogs: partialData.reviewerLogs } : {}),
-      ...(partialData?.diagrammer ? { diagrammer: partialData.diagrammer } : {}),
-      ...(partialData?.errorMessage ? { errorMessage: partialData.errorMessage } : {}),
-    };
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      memoryStore.audits.set(auditId, updatedRecord);
+      const { audits } = localStore(scope);
+      const received = Object.fromEntries(Object.entries(partialData ?? {}).filter(([, value]) => Boolean(value)));
+      audits.set(auditId, { ...audits.get(auditId), auditId, status: stage, progressPercent, currentAgent, updatedAt: new Date().toISOString(), ...received });
       return;
     }
 
@@ -638,7 +570,7 @@ export class GmnRepository {
 
     // Estados finais não regridem: uma auditoria COMPLETED/FAILED nunca volta a RUNNING_*, e uma
     // COMPLETED nunca vira FAILED (ex.: evento tardio de um job duplicado).
-    let query = supabase.from('gmn_audits').update(updatePayload).eq('id', auditId);
+    let query = supabase.from('gmn_audits').update(updatePayload).eq('organization_id', scope.organizationId).eq('id', auditId);
     if (stage === 'FAILED') query = query.neq('status', 'COMPLETED');
     else if (stage !== 'COMPLETED') query = query.not('status', 'in', '("COMPLETED","FAILED")');
     const { data, error } = await query.select('id').maybeSingle();
@@ -647,33 +579,38 @@ export class GmnRepository {
       throw new Error(`Falha ao atualizar auditoria ${auditId}: ${error.message}`);
     }
     if (!data) {
-      const existing = await supabase.from('gmn_audits').select('id, status').eq('id', auditId).maybeSingle();
+      const existing = await supabase
+        .from('gmn_audits')
+        .select('id, status')
+        .eq('organization_id', scope.organizationId)
+        .eq('id', auditId)
+        .maybeSingle();
       if (!existing.data) throw new Error(`Auditoria ${auditId} nao existe em gmn_audits.`);
       this.logger.warn('Atualização ignorada: a auditoria já está em estado final', {
         auditId,
         currentStatus: (existing.data as { status?: string }).status,
         ignoredStage: stage,
       });
-      return;
     }
-    memoryStore.audits.set(auditId, updatedRecord);
   }
 
   /**
    * Reivindica a auditoria para este Worker (compare-and-set): só quem encontrar `QUEUED` consegue.
    * Um segundo Worker, um job duplicado ou um job reentregue recebem `false` e NÃO executam nada.
    */
-  public async claimAudit(auditId: string): Promise<boolean> {
+  public async claimAudit(scope: TenantScope, auditId: string): Promise<boolean> {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      const record = memoryStore.audits.get(auditId);
+      const { audits } = localStore(scope);
+      const record = audits.get(auditId);
       if (!record || record.status !== 'QUEUED') return false;
-      memoryStore.audits.set(auditId, { ...record, status: 'RUNNING_EXTRACTION' });
+      audits.set(auditId, { ...record, status: 'RUNNING_EXTRACTION' });
       return true;
     }
     const { data, error } = await supabase
       .from('gmn_audits')
       .update({ status: 'RUNNING_EXTRACTION', progress_percent: 15, current_agent: 'BATTLEFIELD' })
+      .eq('organization_id', scope.organizationId)
       .eq('id', auditId)
       .eq('status', 'QUEUED')
       .select('id')
@@ -684,16 +621,19 @@ export class GmnRepository {
 
   /**
    * Devolve uma auditoria parada (FAILED ou RUNNING_* sem sinal de vida) para `QUEUED`, preservando
-   * todos os payloads já coletados. Compare-and-set: se ela terminou ou foi retomada nesse meio
-   * tempo, devolve `false`.
+   * todos os payloads já coletados. Compare-and-set sobre o estado e o horário que quem chamou leu
+   * (`seen`): se ela terminou, foi retomada ou voltou a executar nesse meio tempo, devolve `false`.
    */
-  public async requeueAuditForResume(auditId: string): Promise<boolean> {
+  public async requeueAuditForResume(scope: TenantScope, auditId: string, seen: { readonly status: string; readonly updatedAt: string }): Promise<boolean> {
     const supabase = getSupabaseAdmin();
     if (!supabase) return false;
     const { data, error } = await supabase
       .from('gmn_audits')
       .update({ status: 'QUEUED', error_message: null })
+      .eq('organization_id', scope.organizationId)
       .eq('id', auditId)
+      .eq('status', seen.status)
+      .eq('updated_at', seen.updatedAt)
       .in('status', ['FAILED', 'RUNNING_EXTRACTION', 'RUNNING_RIVALS_AND_JUDGE', 'RUNNING_STRATEGIST', 'RUNNING_REVIEWER', 'RUNNING_DIAGRAMMER'])
       .select('id')
       .maybeSingle();
@@ -706,6 +646,7 @@ export class GmnRepository {
    * campanha) e palavra-chave, mais recentes primeiro, para impedir duplicação paga.
    */
   public async listAuditsForLeadKeyword(
+    scope: TenantScope,
     placeId: string,
     keyword: string
   ): Promise<readonly ExistingAuditSummary[]> {
@@ -713,31 +654,45 @@ export class GmnRepository {
     if (!supabase) return [];
     const { data, error } = await supabase
       .from('gmn_audits')
-      .select('id, status, target_keyword, updated_at, battlefield_payload')
+      .select('id, status, target_keyword, updated_at')
+      .eq('organization_id', scope.organizationId)
       .eq('place_id', placeId)
       .order('created_at', { ascending: false })
-      .limit(30);
+      .limit(MAX_AUDITS_PER_PLACE);
     if (error) throw new Error(`Falha ao consultar auditorias do lead: ${error.message}`);
     const wanted = normalizeAuditKeyword(keyword);
-    return ((data ?? []) as unknown as Record<string, unknown>[])
-      .filter((row) => normalizeAuditKeyword(String(row.target_keyword ?? '')) === wanted)
-      .map((row) => ({
-        id: String(row.id),
-        status: String(row.status),
-        updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
-        hasBattlefield: row.battlefield_payload !== null && row.battlefield_payload !== undefined,
-      }));
+    const matching = ((data ?? []) as unknown as Record<string, unknown>[]).filter((row) => normalizeAuditKeyword(String(row.target_keyword ?? '')) === wanted);
+    if (matching.length === 0) return [];
+    const collected = await supabase
+      .from('gmn_audits')
+      .select('id')
+      .eq('organization_id', scope.organizationId)
+      .in('id', matching.slice(0, MAX_AUDITS_WITH_BATTLEFIELD).map((row) => String(row.id)))
+      .not('battlefield_payload', 'is', null);
+    if (collected.error) throw new Error(`Falha ao consultar auditorias do lead: ${collected.error.message}`);
+    const withBattlefield = new Set(((collected.data ?? []) as { id: string }[]).map(({ id }) => id));
+    return matching.map((row) => ({
+      id: String(row.id),
+      status: String(row.status),
+      updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+      hasBattlefield: withBattlefield.has(String(row.id)),
+    }));
   }
 
-  /** Dados originais da auditoria (lead, palavra-chave, centro, grade) para retomá-la sem pedir nada ao cliente. */
-  public async getAuditJobPayload(auditId: string): Promise<BullMQAuditJobPayload | null> {
+  /** Tudo o que o Worker precisa para executar (lead, palavra-chave, centro, grade), lido do banco: nada vem do job nem do cliente. */
+  public async getAuditRunInput(scope: TenantScope, auditId: string): Promise<AuditRunInput | null> {
     const supabase = getSupabaseAdmin();
     if (!supabase) return null;
-    const { data, error } = await supabase.from('gmn_audits').select('*').eq('id', auditId).maybeSingle();
+    const { data, error } = await supabase
+      .from('gmn_audits')
+      .select('lead_id, place_id, target_keyword, interest_center_lat, interest_center_lng, grid_zoom, grid_step_meters')
+      .eq('organization_id', scope.organizationId)
+      .eq('id', auditId)
+      .maybeSingle();
     if (error) throw new Error(`Falha ao ler a auditoria ${auditId}: ${error.message}`);
     if (!data) return null;
     const row = data as Record<string, unknown>;
-    const lead = await this.getLeadById(String(row.lead_id));
+    const lead = await this.getLeadById(scope, String(row.lead_id));
     if (!lead || lead.placeId !== String(row.place_id)) return null;
     return {
       auditId,
@@ -749,24 +704,41 @@ export class GmnRepository {
     };
   }
 
+  /** Falha ANTES da reivindicação: só a auditoria que ainda está na fila vira FAILED; uma execução em curso por outro job não é tocada. */
+  public async failUnclaimedAudit(scope: TenantScope, auditId: string, errorMessage: string): Promise<boolean> {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) return false;
+    const { data, error } = await supabase
+      .from('gmn_audits')
+      .update({ status: 'FAILED', error_message: errorMessage })
+      .eq('organization_id', scope.organizationId)
+      .eq('id', auditId)
+      .eq('status', 'QUEUED')
+      .select('id')
+      .maybeSingle();
+    if (error) throw new Error(`Falha ao atualizar auditoria ${auditId}: ${error.message}`);
+    return Boolean(data);
+  }
+
   /** Preserve the last achieved percentage and expose the real failure. */
-  public async markAuditFailed(auditId: string, errorMessage: string): Promise<void> {
-    const previous = await this.getAuditState(auditId);
+  public async markAuditFailed(scope: TenantScope, auditId: string, errorMessage: string): Promise<void> {
+    const previous = await this.getAuditState(scope, auditId);
     const progress = Math.max(0, Math.min(100, Number(previous?.progressPercent ?? 5)));
     const agent = (previous?.currentAgent ?? 'MAESTRO') as AgentName;
-    await this.updateAuditProgress(auditId, 'FAILED', progress, agent, { errorMessage });
+    await this.updateAuditProgress(scope, auditId, 'FAILED', progress, agent, { errorMessage });
   }
 
   /** Read Supabase first, as Next.js and the standalone Worker are separate processes. */
-  public async getAuditState(auditId: string): Promise<Record<string, unknown> | null> {
+  public async getAuditState(scope: TenantScope, auditId: string): Promise<Record<string, unknown> | null> {
     const supabase = getSupabaseAdmin();
     if (!supabase) {
-      return memoryStore.audits.get(auditId) ?? null;
+      return localStore(scope).audits.get(auditId) ?? null;
     }
 
     const { data, error } = await supabase
       .from('gmn_audits')
       .select('*')
+      .eq('organization_id', scope.organizationId)
       .eq('id', auditId)
       .maybeSingle();
 
@@ -781,7 +753,7 @@ export class GmnRepository {
    * Resultados persistidos de uma auditoria, para gerar ou regenerar o PDF sem executar nada de novo.
    * Só leitura: não reexecuta Battlefield, Serper nem LLM.
    */
-  public async getAuditForReport(auditId: string): Promise<{
+  public async getAuditForReport(scope: TenantScope, auditId: string): Promise<{
     readonly state: Record<string, unknown>;
     readonly leadId: string;
     readonly createdAt: string | null;
@@ -790,7 +762,12 @@ export class GmnRepository {
     const supabase = getSupabaseAdmin();
     if (!supabase) return null;
 
-    const { data, error } = await supabase.from('gmn_audits').select('*').eq('id', auditId).maybeSingle();
+    const { data, error } = await supabase
+      .from('gmn_audits')
+      .select('*')
+      .eq('organization_id', scope.organizationId)
+      .eq('id', auditId)
+      .maybeSingle();
     if (error) throw new Error(`Falha ao ler a auditoria ${auditId}: ${error.message}`);
     if (!data) return null;
 
@@ -805,18 +782,19 @@ export class GmnRepository {
 
   /** Cidade, UF e nicho da campanha que originou o lead (o lead não os traz). */
   public async getCampaignSummary(
+    scope: TenantScope,
     campaignId: string
   ): Promise<{ readonly city: string; readonly stateCode: string; readonly nicheKeyword: string } | null> {
-    const cached = memoryStore.campaigns.get(campaignId);
-    if (cached) {
-      return { city: cached.city, stateCode: cached.stateCode, nicheKeyword: cached.nicheKeyword };
-    }
     const supabase = getSupabaseAdmin();
-    if (!supabase) return null;
+    if (!supabase) {
+      const local = localStore(scope).campaigns.get(campaignId);
+      return local ? { city: local.city, stateCode: local.stateCode, nicheKeyword: local.nicheKeyword } : null;
+    }
 
     const { data, error } = await supabase
       .from('prospecting_campaigns')
       .select('city, state_code, niche_keyword')
+      .eq('organization_id', scope.organizationId)
       .eq('id', campaignId)
       .maybeSingle();
     if (error || !data) return null;
@@ -831,18 +809,22 @@ export class GmnRepository {
    * Atualiza só os metadados do PDF de uma auditoria já concluída (usado ao regenerar o PDF com
    * `--store`). Não altera status, progresso nem os demais resultados.
    */
-  public async saveRegeneratedPdf(auditId: string, output: DiagrammerOutput): Promise<void> {
+  public async saveRegeneratedPdf(scope: TenantScope, auditId: string, output: DiagrammerOutput): Promise<void> {
     const supabase = getSupabaseAdmin();
     if (!supabase) throw new Error('Supabase não configurado.');
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('gmn_audits')
       .update({
         diagrammer_payload: output,
         pdf_storage_path: output.pdfStoragePath,
         pdf_download_url: output.pdfDownloadUrl,
       })
-      .eq('id', auditId);
+      .eq('organization_id', scope.organizationId)
+      .eq('id', auditId)
+      .select('id')
+      .maybeSingle();
     if (error) throw new Error(`Falha ao atualizar o PDF da auditoria ${auditId}: ${error.message}`);
+    if (!data) throw new Error(`Auditoria ${auditId} nao existe em gmn_audits.`);
   }
 
   /**
@@ -850,6 +832,7 @@ export class GmnRepository {
    * Uma única consulta; não traz os payloads pesados (estratégia, log do revisor, vitrine).
    */
   public async getLatestCompletedAudits(
+    scope: TenantScope,
     placeIds: readonly string[],
     keyword: string
   ): Promise<Record<string, Record<string, unknown>>> {
@@ -864,6 +847,7 @@ export class GmnRepository {
         'id, lead_id, place_id, target_keyword, status, progress_percent, current_agent, created_at, ' +
           'battlefield_payload, judge_payload, reputation_payload, rivals_payload, diagrammer_payload'
       )
+      .eq('organization_id', scope.organizationId)
       .in('place_id', [...placeIds])
       .eq('status', 'COMPLETED')
       .order('created_at', { ascending: false })

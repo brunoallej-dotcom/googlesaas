@@ -11,7 +11,8 @@ import { buildReportModel } from '../src/lib/pdf/report-model';
 import { reportSourceFromAuditState } from '../src/lib/pdf/report-source';
 import { buildReportFixture, buildReportFixtureLead } from '../src/dev/report-fixture';
 import { legacyReputation, legacyVitrine } from '../src/dev/legacy-fixture';
-import type { BullMQAuditJobPayload } from '../src/types/gmn';
+import type { AuditRunInput } from '../src/types/gmn';
+import { testScope } from './helpers/tenant-scopes';
 
 /*
  * Integração do novo relatório com o fluxo do Maestro (o Worker BullMQ só chama este mesmo método).
@@ -53,7 +54,7 @@ afterEach(() => {
 
 const LEAD = buildReportFixtureLead({ placeId: 'ChIJ_MAESTRO_TESTE', websiteStatus: 'MISSING', websiteUrl: null, featureId: '0x1:0x2', cid: '555' });
 
-function payload(auditId: string): BullMQAuditJobPayload {
+function payload(auditId: string): AuditRunInput {
   return { auditId, lead: LEAD, targetKeyword: 'dentista', interestCenter: LEAD.coordinates, gridZoom: '15z', gridStepMeters: 500 };
 }
 
@@ -85,7 +86,7 @@ test('Maestro: pipeline completo com a Fase 4, sem rede, sem Supabase e sem toca
   const progress: number[] = [];
   const auditId = '00000000-0000-4000-8000-0000000000c1';
 
-  const dossier = await maestroOrchestrator.runAuditPipeline(payload(auditId), async (percent) => {
+  const dossier = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId), async (percent) => {
     progress.push(percent);
   });
 
@@ -123,10 +124,10 @@ test('Maestro: pipeline completo com a Fase 4, sem rede, sem Supabase e sem toca
 test('Maestro: o estado persistido volta íntegro (ida e volta JSON) e alimenta o relatório sem recoletar', async () => {
   mockSerper();
   const auditId = '00000000-0000-4000-8000-0000000000c2';
-  const dossier = await maestroOrchestrator.runAuditPipeline(payload(auditId));
+  const dossier = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
   externalCalls = [];
 
-  const state = (await gmnRepository.getAuditState(auditId)) as Record<string, unknown>;
+  const state = (await gmnRepository.getAuditState(testScope, auditId)) as Record<string, unknown>;
   assert.equal(state.status, 'COMPLETED');
   assert.equal(state.progressPercent, 100);
   // Simula o que o Supabase faz com as colunas JSONB
@@ -148,10 +149,10 @@ test('Maestro: o estado persistido volta íntegro (ida e volta JSON) e alimenta 
 test('Maestro: reprocessar o mesmo auditId regrava o mesmo estado, sem duplicar nem alterar a identidade', async () => {
   mockSerper();
   const auditId = '00000000-0000-4000-8000-0000000000c3';
-  const first = await maestroOrchestrator.runAuditPipeline(payload(auditId));
-  const second = await maestroOrchestrator.runAuditPipeline(payload(auditId));
+  const first = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
+  const second = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
   assert.equal(second.auditId, first.auditId);
-  const state = (await gmnRepository.getAuditState(auditId)) as Record<string, unknown>;
+  const state = (await gmnRepository.getAuditState(testScope, auditId)) as Record<string, unknown>;
   assert.equal(state.auditId, auditId);
   assert.equal(state.status, 'COMPLETED');
 });
@@ -162,8 +163,8 @@ test('Maestro: dado simulado fora do modo demonstração interrompe a auditoria 
   vitrineAgent.analyze = async (lead) => legacyVitrine(lead);
   try {
     const auditId = '00000000-0000-4000-8000-0000000000c4';
-    await assert.rejects(() => maestroOrchestrator.runAuditPipeline(payload(auditId)), /Dados simulados detectados fora do modo demonstração \(vitrine/);
-    const state = (await gmnRepository.getAuditState(auditId)) as Record<string, unknown>;
+    await assert.rejects(() => maestroOrchestrator.runAuditPipeline(testScope, payload(auditId)), /Dados simulados detectados fora do modo demonstração \(vitrine/);
+    const state = (await gmnRepository.getAuditState(testScope, auditId)) as Record<string, unknown>;
     assert.equal(state.status, 'FAILED');
     assert.match(String(state.errorMessage), /nenhum dado simulado entre como evidência real/);
     assert.equal(state.judge, undefined, 'o Juiz nem chegou a rodar');
@@ -192,12 +193,12 @@ test('Maestro em modo demonstração: roda sem Serper, tudo identificado como si
   globalThis.fetch = async (input) => {
     throw new Error(`Chamada externa inesperada em demonstração: ${String(input)}`);
   };
-  const dossier = await maestroOrchestrator.runAuditPipeline(payload(auditId));
+  const dossier = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
   assert.equal(dossier.battlefield.dataOrigin, 'SIMULATED');
   assert.equal(dossier.judge.evidenceBundle?.demo, true);
   assert.ok(dossier.judge.evidenceBundle?.evidence.every((e) => e.status !== 'SIMULATED'));
   assert.equal(dossier.status, 'COMPLETED');
-  const state = (await gmnRepository.getAuditState(auditId)) as Record<string, unknown>;
+  const state = (await gmnRepository.getAuditState(testScope, auditId)) as Record<string, unknown>;
   const result = reportSourceFromAuditState(JSON.parse(JSON.stringify(state)) as Record<string, unknown>, LEAD);
   assert.ok(result.ok);
   if (result.ok) {
@@ -210,13 +211,13 @@ test('Maestro em modo demonstração: roda sem Serper, tudo identificado como si
 test('Maestro: retomada reaproveita Reputação, Vitrine e os 49 pontos persistidos, sem nova consulta ao Serper', async () => {
   mockSerper();
   const auditId = '00000000-0000-4000-8000-0000000000d1';
-  const first = await maestroOrchestrator.runAuditPipeline(payload(auditId));
+  const first = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
   assert.equal(externalCalls.length, 49);
 
   // Simula uma auditoria que parou depois da coleta: payloads gravados, mas estado "em andamento".
-  await gmnRepository.updateAuditProgress(auditId, 'RUNNING_STRATEGIST', 72, 'STRATEGIST');
+  await gmnRepository.updateAuditProgress(testScope, auditId, 'RUNNING_STRATEGIST', 72, 'STRATEGIST');
   externalCalls = [];
-  const resumed = await maestroOrchestrator.runAuditPipeline({ ...payload(auditId), resume: true });
+  const resumed = await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
 
   assert.equal(externalCalls.length, 0, 'a retomada não pode repetir as 49 consultas pagas');
   assert.equal(resumed.battlefield.roundId, first.battlefield.roundId);
@@ -224,26 +225,26 @@ test('Maestro: retomada reaproveita Reputação, Vitrine e os 49 pontos persisti
   assert.equal(resumed.status, 'COMPLETED');
 });
 
-test('Maestro: sem retomada explícita, a coleta é refeita normalmente (49 consultas)', async () => {
+test('Maestro: auditoria nova, sem nada gravado, faz a coleta completa (49 consultas)', async () => {
   mockSerper();
-  await maestroOrchestrator.runAuditPipeline(payload('00000000-0000-4000-8000-0000000000d2'));
+  await maestroOrchestrator.runAuditPipeline(testScope, payload('00000000-0000-4000-8000-0000000000d2'));
   assert.equal(externalCalls.length, 49);
 });
 
 test('PDF: se o arquivo sumir, é recomposto dos resultados persistidos, sem consultas externas e sem gravar nada', async () => {
   mockSerper();
   const auditId = '00000000-0000-4000-8000-0000000000d3';
-  await maestroOrchestrator.runAuditPipeline(payload(auditId));
+  await maestroOrchestrator.runAuditPipeline(testScope, payload(auditId));
   externalCalls = [];
 
   const { regeneratePdfFromDatabase } = await import('../src/lib/pdf/regenerate');
   const original = { getAuditForReport: gmnRepository.getAuditForReport, getLeadById: gmnRepository.getLeadById, getCampaignSummary: gmnRepository.getCampaignSummary };
   const filesBefore = (await fs.readdir(outputDir)).sort();
-  gmnRepository.getAuditForReport = async (id: string) => ({ state: (await gmnRepository.getAuditState(id)) as Record<string, unknown>, leadId: LEAD.id, createdAt: null, completedAt: null });
+  gmnRepository.getAuditForReport = async (scope, id) => ({ state: (await gmnRepository.getAuditState(scope, id)) as Record<string, unknown>, leadId: LEAD.id, createdAt: null, completedAt: null });
   gmnRepository.getLeadById = async () => LEAD;
   gmnRepository.getCampaignSummary = async () => null;
   try {
-    const result = await regeneratePdfFromDatabase(auditId);
+    const result = await regeneratePdfFromDatabase(testScope, auditId);
     assert.ok(result);
     assert.equal(result.body.subarray(0, 5).toString(), '%PDF-');
     assert.equal(result.headers['X-GMN-PDF-Regenerated'], 'true');

@@ -1,14 +1,15 @@
 import { randomUUID } from 'crypto';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { ensureRedisReady, enqueueGmnAuditJob } from '@/queues/audit-queue';
+import { ensureRedisReady, enqueueGmnAuditJob, republishedJobId } from '@/queues/audit-queue';
 import { decideEnqueue } from '@/lib/audit-liveness';
 import { enqueueLockKey } from '@/lib/audit-coordinator';
 import { getCoordinationStore, readWorkerSignal } from '@/lib/worker-signal';
 import { staleMinutesFromEnv } from '@/lib/audit-liveness';
 import { gmnRepository } from '@/lib/supabase';
-import { limitEnqueue } from '@/lib/api-limits';
-import { isErrorResponse, requireOperator } from '@/lib/auth/require-operator';
+import { limitEnqueue, NO_STORE } from '@/lib/api-limits';
+import { isErrorResponse } from '@/lib/auth/require-operator';
+import { requireTenant } from '@/lib/auth/require-tenant';
 import { apiFailure } from '@/lib/errors';
 import type { FrontierLead } from '@/types/gmn';
 
@@ -47,7 +48,7 @@ const EnqueueAuditSchema = z.object({
  * retornando imediatamente o `auditId` e o `jobId` para polling de progresso.
  */
 export async function POST(request: Request): Promise<NextResponse> {
-  const access = await requireOperator(request);
+  const access = await requireTenant(request);
   if (isErrorResponse(access)) return access;
   try {
     const rawBody: unknown = await request.json().catch(() => null);
@@ -59,19 +60,20 @@ export async function POST(request: Request): Promise<NextResponse> {
           error: 'Payload de enfileiramento inválido',
           code: 'INVALID_PAYLOAD',
         },
-        { status: 400 }
+        { status: 400, headers: NO_STORE }
       );
     }
 
+    const { scope } = access;
     const { leadId, targetKeyword, interestCenter, gridZoom, gridStepMeters, force } = parsed.data;
 
-    // O lead vem SÓ do banco: um cliente não pode injetar dados de empresa (leadSnapshot é ignorado).
-    const lead: FrontierLead | null = await gmnRepository.getLeadById(leadId);
+    // O lead vem SÓ do banco e da própria conta: um cliente não pode injetar dados de empresa (leadSnapshot é ignorado).
+    const lead: FrontierLead | null = await gmnRepository.getLeadById(scope, leadId);
 
     if (!lead) {
       return NextResponse.json(
         { error: 'Lead não encontrado no banco de dados.', code: 'LEAD_NOT_FOUND' },
-        { status: 404 }
+        { status: 404, headers: NO_STORE }
       );
     }
 
@@ -79,56 +81,56 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (interestCenter && distanceKm(interestCenter, lead.coordinates) > MAX_CENTER_OFFSET_KM) {
       return NextResponse.json(
         { error: 'Centro de interesse distante demais da empresa.', code: 'CENTER_TOO_FAR' },
-        { status: 400 }
+        { status: 400, headers: NO_STORE }
       );
     }
-    const limited = limitEnqueue(access.operator);
+    const limited = limitEnqueue(scope);
     if (limited) return limited;
 
     // Nada é gravado nem cobrado se o Redis estiver fora do ar.
     await ensureRedisReady();
     const coordination = getCoordinationStore();
-    const lockKey = enqueueLockKey(lead.placeId, targetKeyword);
+    const lockKey = enqueueLockKey(scope, lead.placeId, targetKeyword);
 
     // Trava atômica: o segundo clique/aba/requisição simultânea recebe 409 e nada é duplicado.
-    if (!(await coordination.setIfAbsent(lockKey, access.operator, 120))) {
+    if (!(await coordination.setIfAbsent(lockKey, scope.userId, 120))) {
       return NextResponse.json(
         { error: 'Já existe uma solicitação em andamento para esta empresa e palavra-chave.', code: 'ALREADY_RUNNING' },
-        { status: 409, headers: { 'Cache-Control': 'no-store' } }
+        { status: 409, headers: NO_STORE }
       );
     }
 
     const auditId = randomUUID();
     try {
-      const existing = await gmnRepository.listAuditsForLeadKeyword(lead.placeId, targetKeyword);
+      const existing = await gmnRepository.listAuditsForLeadKeyword(scope, lead.placeId, targetKeyword);
       const signal = await readWorkerSignal(coordination);
       const decision = decideEnqueue(existing, signal.workerAlive, { force, staleMinutes: staleMinutesFromEnv() });
       if (decision.action === 'REUSE') {
+        // A reivindicação atômica do Worker garante uma execução só, mesmo que o job original ainda exista.
+        if (decision.republish) await enqueueGmnAuditJob(decision.auditId, { jobId: republishedJobId(decision.auditId) });
         await coordination.del(lockKey).catch(() => undefined);
         return NextResponse.json(
           { error: decision.message, code: decision.code, auditId: decision.auditId },
-          { status: 409, headers: { 'Cache-Control': 'no-store' } }
+          { status: 409, headers: NO_STORE }
         );
       }
 
       const effectiveCenter = interestCenter ?? lead.coordinates;
-      const jobPayload = {
+      await gmnRepository.createAuditJob(scope, {
         auditId,
         lead,
         targetKeyword,
         interestCenter: effectiveCenter,
         gridZoom,
         gridStepMeters,
-      };
-
-      await gmnRepository.createAuditJob(jobPayload);
+      });
 
       let queueReceipt;
       try {
-        queueReceipt = await enqueueGmnAuditJob(jobPayload);
+        queueReceipt = await enqueueGmnAuditJob(auditId);
       } catch (queueError: unknown) {
         const reason = queueError instanceof Error ? queueError.message : String(queueError);
-        await gmnRepository.markAuditFailed(auditId, reason);
+        await gmnRepository.markAuditFailed(scope, auditId, reason);
         await coordination.del(lockKey).catch(() => undefined);
         return apiFailure(queueError, { route: 'POST /api/audit/enqueue', auditId });
       }
@@ -141,7 +143,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           progressPercent: 5,
           workerAlive: signal.workerAlive,
         },
-        { status: 202 }
+        { status: 202, headers: NO_STORE }
       );
     } catch (error: unknown) {
       await coordination.del(lockKey).catch(() => undefined);

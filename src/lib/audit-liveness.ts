@@ -26,11 +26,12 @@ export interface LivenessResult {
 
 /**
  * Só há o que retomar se o Campo de Batalha completo (49 pontos) já foi gravado: ele é a etapa
- * cara. Sem ele, "retomar" seria uma coleta nova (49 consultas pagas) e exige confirmação própria.
+ * cara. Sem ele, "retomar" seria uma coleta nova (49 consultas pagas) e exige confirmação própria. Com `placeId`, confere também se a
+ * coleta é da mesma empresa: a rota de retomada e o Maestro usam esta mesma regra, então uma nunca promete o que o outro não cumpre.
  */
-export function hasReusableBattlefield(state: Readonly<Record<string, unknown>> | null | undefined): boolean {
-  const battlefield = state?.battlefield as { points?: unknown } | undefined;
-  return Array.isArray(battlefield?.points) && battlefield.points.length === 49;
+export function hasReusableBattlefield(state: Readonly<Record<string, unknown>> | null | undefined, placeId?: string): boolean {
+  const battlefield = state?.battlefield as { points?: unknown; placeId?: unknown } | undefined;
+  return Array.isArray(battlefield?.points) && battlefield.points.length === 49 && (placeId === undefined || battlefield.placeId === placeId);
 }
 
 export function staleMinutesFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): number {
@@ -83,6 +84,8 @@ export type EnqueueDecision =
       readonly code: 'ALREADY_RUNNING' | 'ALREADY_COMPLETED' | 'RESUMABLE_EXISTS';
       readonly auditId: string;
       readonly message: string;
+      /** Está na fila há tempo demais: publicar o job DELA de novo, em vez de criar (e pagar) outra auditoria. */
+      readonly republish?: true;
     };
 
 /**
@@ -103,6 +106,9 @@ export function decideEnqueue(
       ...(options.now !== undefined ? { now: options.now } : {}),
       ...(options.staleMinutes !== undefined ? { staleMinutes: options.staleMinutes } : {}),
     });
+    if (audit.status === 'QUEUED' && live.phase === 'INTERRUPTED') {
+      return { action: 'REUSE', code: 'ALREADY_RUNNING', auditId: audit.id, republish: true, message: 'Já existe uma auditoria na fila para esta empresa e palavra-chave. Ela começa assim que o processamento voltar.' };
+    }
     if (live.phase === 'WAITING' || live.phase === 'RUNNING') {
       return { action: 'REUSE', code: 'ALREADY_RUNNING', auditId: audit.id, message: 'Já existe uma auditoria em andamento para esta empresa e palavra-chave.' };
     }

@@ -59,15 +59,18 @@ aplicá-la (spec dos portões, GE-E4 e PG-G08).
 Não substitui o PG-G08 no laboratório: a prova pela Data API (REST) e o *Exposed schemas* só existem num projeto
 Supabase de verdade.
 
-# Teste local da migration 005 (contas do SaaS, onda S1a)
+# Teste local das migrations 005 e 006 (contas do SaaS e dono de cada linha, ondas S1a e S2a)
 
-`saas-run.sh` aplica `005_saas_accounts.sql` e a reversão num PostgreSQL do Supabase descartável, no mesmo molde do `guard-run.sh`
-(`--pull never`, `--network none`, `--rm`; migração como `postgres`, conferências com `SET ROLE`). Parte do esquema atual (001 e 002)
-com uma linha em cada tabela e faz a ida e volta **sem** e **com** a 003. 17 verificações: banco errado recusado; histórico e catálogo
-idênticos depois da reversão; tabela homônima de outra origem nunca tocada; pós-validação que desfaz tudo; privilégios reais de `anon`,
-`authenticated` e `service_role`; revogação de sessões (suspender, reativar, senha, mudança de conta e a corrida com duas conexões);
-regras de dados; `usage_events` só com acréscimo; reversão com dados recusada sem confirmação e
-com dependentes. Não precisa de Node.
+`saas-run.sh` aplica `005_saas_accounts.sql`, `006_saas_tenant_data.sql` e as reversões num PostgreSQL do Supabase descartável, no mesmo
+molde do `guard-run.sh` (`--pull never`, `--network none`, `--rm`; migração como `postgres`, conferências com `SET ROLE`). Parte do esquema
+atual (001 e 002) com uma linha em cada tabela. 22 verificações, cerca de 1 minuto:
+
+- **005**, sem e com a 003: banco errado recusado; histórico e catálogo idênticos depois da reversão; tabela homônima de outra origem nunca
+  tocada; pós-validação que desfaz tudo; privilégios reais de `anon`, `authenticated` e `service_role`; revogação de sessões (suspender,
+  reativar, senha, mudança de conta e a corrida com duas conexões); regras de dados; `usage_events` só com acréscimo.
+- **006**: recusada sem a 005, com a 003 ausente ou desfeita em parte e com auditoria em andamento; histórico todo na conta interna, com `updated_at` intacto; ligação entre
+  contas recusada em toda a cadeia, assim como a troca de dono; reversão idêntica, impossível com dado de cliente e com confirmação se houver procedência gravada.
+- A 005 não pode ser revertida antes da 006. Não precisa de Node.
 
 ```bash
 bash supabase/proposed/local-test/saas-run.sh [<imagem já presente>]

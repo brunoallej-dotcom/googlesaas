@@ -11,6 +11,7 @@ import { resolveEvidenceCoverage } from '../src/lib/evidence/coverage';
 import { buildReportFixture, buildReportFixtureLead, fixtureReviewsFetcher } from '../src/dev/report-fixture';
 import { legacyJudge, legacyReputation, legacyVitrine } from '../src/dev/legacy-fixture';
 import { buildFixtureBattlefield } from '../src/dev/battlefield-fixture';
+import { testScope } from './helpers/tenant-scopes';
 
 const ENV_KEYS = ['SERPER_API_KEY', 'DATAFORSEO_LOGIN', 'DATAFORSEO_PASSWORD', 'GMN_DEMO_MODE', 'GMN_REVIEWS_PROVIDER', 'SUPABASE_SERVICE_ROLE_KEY', 'BATTLEFIELD_POINT_RETRIES', 'BATTLEFIELD_CONCURRENCY'] as const;
 const saved = new Map<string, string | undefined>();
@@ -146,7 +147,7 @@ test('uma falha de coleta nunca vira a ativação automática do modo demonstra�
 
 test('Battlefield sem provedor: 49 pontos SEM LEITURA, falha registrada e nenhuma posição inventada', async () => {
   globalThis.fetch = failFetch();
-  const result = await battlefieldAgent.executeBattlefieldGrid({ auditId: 'c1', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
+  const result = await battlefieldAgent.executeBattlefieldGrid({ scope: testScope, auditId: 'c1', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
   assert.equal(result.points.length, 49);
   assert.ok(result.points.every((p) => p.readStatus === 'UNREADABLE' && p.targetRank === null && p.pointLeader === null));
   assert.equal(result.validPointsCount, 0);
@@ -161,7 +162,7 @@ test('Battlefield sem provedor: 49 pontos SEM LEITURA, falha registrada e nenhum
 
 test('Battlefield em modo demonstração: resultado identificado como SIMULADO', async () => {
   process.env.GMN_DEMO_MODE = 'true';
-  const result = await battlefieldAgent.executeBattlefieldGrid({ auditId: 'c2', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
+  const result = await battlefieldAgent.executeBattlefieldGrid({ scope: testScope, auditId: 'c2', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
   assert.equal(result.dataOrigin, 'SIMULATED');
   assert.equal(result.historicalEvolution.hasPreviousRound, false);
   assert.ok(result.points.some((p) => p.pointLeader?.placeId.startsWith('ChIJ_RIVAL_DOMINATOR_')));
@@ -181,7 +182,7 @@ test('Battlefield: falhas parciais preservam as leituras válidas e marcam só o
       { status: 200 }
     );
   };
-  const result = await battlefieldAgent.executeBattlefieldGrid({ auditId: 'c3', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
+  const result = await battlefieldAgent.executeBattlefieldGrid({ scope: testScope, auditId: 'c3', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
   assert.equal(result.points.length, 49);
   assert.equal(result.unreadablePointsCount, 7);
   assert.equal(result.validPointsCount, 42);
@@ -196,7 +197,7 @@ test('Battlefield: líder sem nota ou avaliações vem com null, nunca com o pad
   process.env.SERPER_API_KEY = 'chave-de-teste-serper-1234';
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ places: [{ position: 1, placeId: 'LIDER_SEM_DADOS', title: 'Líder' }, { position: 2, placeId: LEAD.placeId }] }), { status: 200 });
-  const result = await battlefieldAgent.executeBattlefieldGrid({ auditId: 'c4', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
+  const result = await battlefieldAgent.executeBattlefieldGrid({ scope: testScope, auditId: 'c4', lead: LEAD, rawKeyword: 'dentista', city: 'Anápolis' });
   const leaders = result.points.map((p) => p.pointLeader).filter((l) => l !== null);
   assert.ok(leaders.length > 0);
   assert.ok(leaders.every((l) => l?.rating === null && l?.totalReviews === null));
@@ -236,7 +237,7 @@ test('prospecção: reivindicação, atributos, serviços, nota e avaliações a
     const extra = Array.from({ length: 20 }, (_, i) => ({ placeId: `real-${i + 21}`, cid: `c${i + 21}`, title: `Empresa ${i + 21}`, latitude: -16.33, longitude: -48.95, rating: 4.2, ratingCount: 31 }));
     return new Response(JSON.stringify({ places: page === 1 ? places : extra }), { status: 200 });
   };
-  const result = await new HeadProspectorAgent().executeProspecting({ city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Dentista' });
+  const result = await new HeadProspectorAgent().executeProspecting(testScope, { city: 'Anápolis', stateCode: 'GO', nicheKeyword: 'Dentista' });
   const noData = result.leads.find((l) => l.frontierRank === 15);
   assert.ok(noData);
   assert.equal(noData.rating, 0);
@@ -289,8 +290,8 @@ test('dados simulados nunca são persistidos como evidência real', async () => 
 test('gravar e ler: evidências e resumo de pontuação sobrevivem ao ciclo de persistência', async () => {
   const data = await buildReportFixture({ dataStyle: 'phase4-live' });
   const auditId = '00000000-0000-4000-8000-0000000000b1';
-  await gmnRepository.updateAuditProgress(auditId, 'RUNNING_STRATEGIST', 72, 'JUDGE', { judge: data.judge });
-  const state = await gmnRepository.getAuditState(auditId);
+  await gmnRepository.updateAuditProgress(testScope, auditId, 'RUNNING_STRATEGIST', 72, 'JUDGE', { judge: data.judge });
+  const state = await gmnRepository.getAuditState(testScope, auditId);
   assert.ok(state);
   const read = JSON.parse(JSON.stringify(state.judge)) as typeof data.judge;
   assert.deepEqual(read.scoreSummary, data.judge.scoreSummary);
@@ -301,8 +302,8 @@ test('gravar e ler: evidências e resumo de pontuação sobrevivem ao ciclo de p
 test('compatibilidade histórica: ficha anterior à Fase 4 é lida, preservada e reavaliada sem promover critérios', async () => {
   const data = await buildReportFixture({ dataStyle: 'simulated' });
   const auditId = '00000000-0000-4000-8000-0000000000b2';
-  await gmnRepository.updateAuditProgress(auditId, 'COMPLETED', 100, 'MAESTRO', { judge: data.judge });
-  const stored = (await gmnRepository.getAuditState(auditId))?.judge as typeof data.judge;
+  await gmnRepository.updateAuditProgress(testScope, auditId, 'COMPLETED', 100, 'MAESTRO', { judge: data.judge });
+  const stored = (await gmnRepository.getAuditState(testScope, auditId))?.judge as typeof data.judge;
   assert.equal(stored.overallScore, data.judge.overallScore, 'o score histórico gravado não é recalculado nem sobrescrito');
   assert.equal(stored.scoreSummary, undefined);
   assert.equal(stored.checklist21Items.every((i) => i.evidence === undefined), true);

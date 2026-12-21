@@ -15,7 +15,7 @@ import {
   type CoordinationStore,
 } from '../src/lib/audit-coordinator';
 import { processAuditJob, workerConcurrency } from '../src/workers/audit-worker';
-import type { BullMQAuditJobPayload } from '../src/types/gmn';
+import { otherScope, testScope } from './helpers/tenant-scopes';
 
 const NOW = Date.parse('2026-10-16T12:00:00Z');
 const ago = (minutes: number): string => new Date(NOW - minutes * 60_000).toISOString();
@@ -72,9 +72,10 @@ test('idempotência: auditoria ativa, concluída ou retomável bloqueia uma nova
 test('trava de enfileiramento: o segundo clique falha, expira e é por empresa+palavra-chave normalizada', async () => {
   let clock = 0;
   const store = memoryCoordinationStore(() => clock);
-  const key = enqueueLockKey('place-1', '  Dentista  Centro ');
-  assert.equal(key, enqueueLockKey('place-1', 'dentista centro'));
-  assert.notEqual(key, enqueueLockKey('place-2', 'dentista centro'));
+  const key = enqueueLockKey(testScope, 'place-1', '  Dentista  Centro ');
+  assert.equal(key, enqueueLockKey(testScope, 'place-1', 'dentista centro'));
+  assert.notEqual(key, enqueueLockKey(testScope, 'place-2', 'dentista centro'));
+  assert.notEqual(key, enqueueLockKey(otherScope, 'place-1', 'dentista centro'), 'uma conta não trava a outra');
   assert.equal(await store.setIfAbsent(key, 'ana', 120), true);
   assert.equal(await store.setIfAbsent(key, 'ana', 120), false);
   clock += 121_000;
@@ -102,13 +103,15 @@ test('batimento do Worker: presente, expirado e Redis inacessível', async () =>
   assert.deepEqual(await readWorkerHeartbeat(broken), { redisReachable: false, heartbeat: null });
 });
 
-const jobPayload = { auditId: 'a-1', lead: { placeId: 'p1' }, targetKeyword: 'x' } as unknown as BullMQAuditJobPayload;
+const AUDIT_ID = '00000000-0000-4000-8000-0000000000e1';
 
 test('Worker: job duplicado ou reentregue NÃO executa o pipeline (nenhuma consulta paga)', async () => {
   let ran = 0;
   const progress: unknown[] = [];
-  const job = { id: 'j1', data: jobPayload, updateProgress: async (value: unknown) => { progress.push(value); } };
+  const job = { id: AUDIT_ID, data: { auditId: AUDIT_ID }, updateProgress: async (value: unknown) => { progress.push(value); } };
   const deps = (claimed: boolean) => ({
+    scopeOf: async () => testScope,
+    load: async () => ({ auditId: AUDIT_ID, lead: { placeId: 'p1' }, targetKeyword: 'x' }) as never,
     claim: async () => claimed,
     run: (async () => { ran++; return { status: 'COMPLETED' }; }) as never,
   });
@@ -132,12 +135,22 @@ test('Worker: concorrência configurável com limites seguros', () => {
 test('Worker: job travado/falho persiste o estado FAILED (a auditoria não fica "em andamento" para sempre)', async () => {
   const { handleJobFailure } = await import('../src/workers/audit-worker');
   const saved: [string, string][] = [];
-  await handleJobFailure({ id: 'j9', data: { auditId: 'aud-9' } }, new Error('job stalled more than allowable limit'), async (id, message) => { saved.push([id, message]); });
-  assert.deepEqual(saved, [['aud-9', 'job stalled more than allowable limit']]);
+  const scopeOf = async () => testScope;
+  const failUnclaimed = async () => false;
+  await handleJobFailure({ id: AUDIT_ID, data: { auditId: AUDIT_ID } }, new Error('job stalled more than allowable limit'), {
+    scopeOf,
+    failUnclaimed,
+    markFailed: async (scope, id, message) => { saved.push([`${scope.organizationId} ${id}`, message]); },
+  });
+  assert.deepEqual(saved, [[`${testScope.organizationId} ${AUDIT_ID}`, 'job stalled more than allowable limit']]);
 
-  // sem auditId nada é gravado; e falha ao gravar não derruba o Worker
-  await handleJobFailure(undefined, new Error('x'), async () => { throw new Error('não deveria gravar'); });
-  await handleJobFailure({ id: 'j', data: { auditId: 'aud-10' } }, new Error('x'), async () => { throw new Error('Supabase fora do ar'); });
+  // sem auditId (ou com um que não é UUID) nada é lido nem gravado; e falha ao gravar não derruba o Worker
+  let touched = 0;
+  const never = { scopeOf: async () => { touched += 1; return testScope; }, markFailed: async () => { touched += 1; }, failUnclaimed: async () => { touched += 1; return false; } };
+  await handleJobFailure(undefined, new Error('x'), never);
+  await handleJobFailure({ id: 'j', data: { auditId: 'aud-10' } }, new Error('x'), never);
+  assert.equal(touched, 0);
+  await handleJobFailure({ id: AUDIT_ID, data: { auditId: AUDIT_ID } }, new Error('x'), { scopeOf, failUnclaimed, markFailed: async () => { throw new Error('Supabase fora do ar'); } });
 });
 
 test('retomada só existe com o Campo de Batalha completo gravado (senão seria uma coleta nova e paga)', async () => {
@@ -154,9 +167,13 @@ test('rota resume: auditoria FALHA sem dados gravados responde 409 NOTHING_TO_RE
   const { SESSION_COOKIE } = await import('../src/lib/auth/session');
   const { operatorToken } = await import('./helpers/session-tokens');
   const { gmnRepository } = await import('../src/lib/supabase');
+  const { accountDependencies } = await import('../src/lib/accounts/store');
+  const { InMemoryAccounts } = await import('./helpers/saas-accounts-fixtures');
   const { POST } = await import('../src/app/api/audit/[id]/resume/route');
   const id = '00000000-0000-4000-8000-0000000000f1';
   const original = gmnRepository.getAuditState;
+  const originalStore = accountDependencies.store;
+  accountDependencies.store = new InMemoryAccounts();
   gmnRepository.getAuditState = async () => ({ auditId: id, status: 'FAILED', progressPercent: 5, currentAgent: 'MAESTRO', errorMessage: 'Invalid URL' });
   // Redis não pode ser tocado: a recusa acontece antes
   const token = await operatorToken('ana@empresa.com', process.env.SUPABASE_SERVICE_ROLE_KEY);
@@ -170,5 +187,6 @@ test('rota resume: auditoria FALHA sem dados gravados responde 409 NOTHING_TO_RE
     assert.equal(((await response.json()) as { code: string }).code, 'NOTHING_TO_RESUME');
   } finally {
     gmnRepository.getAuditState = original;
+    accountDependencies.store = originalStore;
   }
 });

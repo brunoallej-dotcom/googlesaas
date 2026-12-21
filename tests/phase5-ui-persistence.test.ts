@@ -10,6 +10,7 @@ import { buildReportFixtureLead } from '../src/dev/report-fixture';
 import { gmnRepository } from '../src/lib/supabase';
 import { configurationPresence, overallStatus } from '../src/lib/system-health';
 import type { ProspectingOutput } from '../src/types/gmn';
+import { otherScope, testScope } from './helpers/tenant-scopes';
 
 const text = (html: string): string => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 const LEAD = buildReportFixtureLead();
@@ -77,13 +78,17 @@ test('persistência: campanha salva é listada e reaberta com os mesmos 10 leads
   delete process.env.NEXT_PUBLIC_SUPABASE_URL;
   delete process.env.SUPABASE_SERVICE_ROLE_KEY;
   try {
-    await gmnRepository.saveProspectingCampaign(output);
-    const list = await gmnRepository.listRecentCampaigns();
+    await gmnRepository.saveProspectingCampaign(testScope, output);
+    const list = await gmnRepository.listRecentCampaigns(testScope);
     assert.ok(list.some((c) => c.id === output.campaignId && c.totalCaptured === 10));
-    const reopened = await gmnRepository.getCampaignWithLeads(output.campaignId);
+    const reopened = await gmnRepository.getCampaignWithLeads(testScope, output.campaignId);
     assert.deepEqual(reopened?.leads.map((l) => l.placeId), leads.map((l) => l.placeId));
     assert.equal(reopened?.executedAt, output.executedAt);
-    assert.equal(await gmnRepository.getCampaignWithLeads('00000000-0000-4000-8000-0000000000ab'), null);
+    assert.equal(await gmnRepository.getCampaignWithLeads(testScope, '00000000-0000-4000-8000-0000000000ab'), null);
+    // sem banco, a memória do processo também é separada por conta
+    assert.deepEqual(await gmnRepository.listRecentCampaigns(otherScope), []);
+    assert.equal(await gmnRepository.getCampaignWithLeads(otherScope, output.campaignId), null);
+    assert.equal(await gmnRepository.getLeadById(otherScope, leads[0]!.id), null);
   } finally {
     globalThis.fetch = previousFetch;
     if (savedUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = savedUrl;

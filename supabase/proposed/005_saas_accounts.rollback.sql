@@ -23,6 +23,9 @@ declare
   v_part bigint;
   t text;
 begin
+  if pg_catalog.current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'REVERSÃO da SAAS-005 abortada: rode em READ COMMITTED (com uma fotografia antiga as conferências não veriam gravações recentes); nada foi alterado.';
+  end if;
   perform pg_catalog.set_config('lock_timeout', '5s', true);
   foreach t in array v_tables loop
     continue when pg_catalog.to_regclass(pg_catalog.format('public.%I', t)) is null;

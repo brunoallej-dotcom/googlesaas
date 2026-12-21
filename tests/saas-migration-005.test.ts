@@ -62,7 +62,7 @@ test('o workflow roda o teste local por digest e dispara quando muda qualquer ar
   const workflow = read(WORKFLOW);
   const digest = /postgres@sha256:[0-9a-f]{64}/.exec(read(HARNESS))?.[0];
   assert.ok(digest && workflow.includes(digest), 'a imagem do workflow é a do teste local');
-  for (const trigger of ['supabase/migrations/**', 'supabase/proposed/003*', 'supabase/proposed/005*', HARNESS, WORKFLOW]) {
+  for (const trigger of ['supabase/migrations/**', 'supabase/proposed/003*', 'supabase/proposed/005*', 'supabase/proposed/006*', HARNESS, WORKFLOW]) {
     assert.equal(workflow.split(`- '${trigger}'`).length - 1, 2, `${trigger} em pull_request e em push`);
   }
   assert.doesNotMatch(workflow, /secrets\./);

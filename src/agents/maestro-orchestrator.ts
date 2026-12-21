@@ -1,6 +1,6 @@
 import type {
   BattlefieldMetrics,
-  BullMQAuditJobPayload,
+  AuditRunInput,
   CompleteAuditDossier,
   MathematicalDiscrepancy,
   ReputationMetrics,
@@ -8,6 +8,8 @@ import type {
   StrategistOutput,
   VitrineMetrics,
 } from '@/types/gmn';
+import type { TenantScope } from '@/lib/accounts/tenant-scope';
+import { hasReusableBattlefield } from '@/lib/audit-liveness';
 import { StructuredLogger } from '@/lib/logger';
 import { gmnRepository } from '@/lib/supabase';
 import { reputationAgent } from './reputation-agent';
@@ -40,28 +42,25 @@ export class MaestroOrchestrator {
    * reaproveitado se estiver completo (49 pontos) e pertencer à mesma empresa.
    */
   private async loadReusableResults(
+    scope: TenantScope,
     auditId: string,
     placeId: string
   ): Promise<{ reputation?: ReputationMetrics; vitrine?: VitrineMetrics; battlefield?: BattlefieldMetrics }> {
-    const state = await gmnRepository.getAuditState(auditId);
+    const state = await gmnRepository.getAuditState(scope, auditId);
     if (!state) return {};
     const battlefield = state.battlefield as BattlefieldMetrics | undefined;
     const reputation = state.reputation as ReputationMetrics | undefined;
     const vitrine = state.vitrine as VitrineMetrics | undefined;
-    const battlefieldComplete =
-      battlefield !== undefined &&
-      battlefield.placeId === placeId &&
-      Array.isArray(battlefield.points) &&
-      battlefield.points.length === 49;
     return {
       ...(reputation ? { reputation } : {}),
       ...(vitrine ? { vitrine } : {}),
-      ...(battlefieldComplete ? { battlefield } : {}),
+      ...(battlefield && hasReusableBattlefield(state, placeId) ? { battlefield } : {}),
     };
   }
 
   public async runAuditPipeline(
-    payload: BullMQAuditJobPayload,
+    scope: TenantScope,
+    payload: AuditRunInput,
     onProgressCallback?: (percent: number, stageLabel: string) => Promise<void>
   ): Promise<CompleteAuditDossier> {
     const startedAt = new Date().toISOString();
@@ -79,6 +78,7 @@ export class MaestroOrchestrator {
       // FASE 1: Extração Paralela Controlada (Reputação, Vitrine e Campo de Batalha 49 pts)
       // ----------------------------------------------------------------------
       await gmnRepository.updateAuditProgress(
+        scope,
         auditId,
         'RUNNING_EXTRACTION',
         15,
@@ -93,9 +93,10 @@ export class MaestroOrchestrator {
 
       // A verificação técnica do site não tem custo de API e nunca interrompe a auditoria
       // (qualquer falha vira "não verificado" no critério correspondente).
-      // Retomada explícita: o que já foi coletado e gravado NÃO é consultado de novo (sem custo extra).
-      const reusable = payload.resume ? await this.loadReusableResults(auditId, lead.placeId) : {};
-      if (payload.resume) {
+      // Retomada: o que já foi coletado e gravado nesta auditoria NÃO é consultado de novo (sem custo extra). Quem decide é o que está
+      // no banco, não um sinal no job: numa auditoria nova não há nada gravado e a coleta é completa.
+      const reusable = await this.loadReusableResults(scope, auditId, lead.placeId);
+      if (Object.keys(reusable).length > 0) {
         this.logger.info('Retomada: reaproveitando resultados persistidos', {
           auditId,
           reuse: {
@@ -111,6 +112,7 @@ export class MaestroOrchestrator {
         reusable.reputation ?? reputationAgent.analyze(lead, auditId),
         reusable.vitrine ?? vitrineAgent.analyze(lead, auditId),
         reusable.battlefield ?? battlefieldAgent.executeBattlefieldGrid({
+          scope,
           auditId,
           lead,
           rawKeyword: targetKeyword,
@@ -125,6 +127,7 @@ export class MaestroOrchestrator {
       assertNoSimulatedDataOutsideDemo({ placeId: lead.placeId, reputation, vitrine, battlefield });
 
       await gmnRepository.updateAuditProgress(
+        scope,
         auditId,
         'RUNNING_RIVALS_AND_JUDGE',
         55,
@@ -177,6 +180,7 @@ export class MaestroOrchestrator {
       });
 
       await gmnRepository.updateAuditProgress(
+        scope,
         auditId,
         'RUNNING_STRATEGIST',
         72,
@@ -212,6 +216,7 @@ export class MaestroOrchestrator {
         });
 
         await gmnRepository.updateAuditProgress(
+          scope,
           auditId,
           'RUNNING_REVIEWER',
           82,
@@ -257,6 +262,7 @@ export class MaestroOrchestrator {
       // FASE 4: Agente Diagramador (Compilação PDF de Alta Conversão)
       // ----------------------------------------------------------------------
       await gmnRepository.updateAuditProgress(
+        scope,
         auditId,
         'RUNNING_DIAGRAMMER',
         92,
@@ -271,6 +277,7 @@ export class MaestroOrchestrator {
       }
 
       const diagrammer = await diagrammerAgent.compileAuditPdf({
+        scope,
         auditId,
         lead,
         reputation,
@@ -284,7 +291,7 @@ export class MaestroOrchestrator {
 
       const completedAt = new Date().toISOString();
 
-      await gmnRepository.updateAuditProgress(auditId, 'COMPLETED', 100, 'MAESTRO', {
+      await gmnRepository.updateAuditProgress(scope, auditId, 'COMPLETED', 100, 'MAESTRO', {
         diagrammer,
       });
       if (onProgressCallback) {
@@ -324,7 +331,7 @@ export class MaestroOrchestrator {
       });
 
       try {
-        await gmnRepository.markAuditFailed(auditId, errorMessage);
+        await gmnRepository.markAuditFailed(scope, auditId, errorMessage);
       } catch (persistError: unknown) {
         this.logger.error('Falha ao registrar erro da auditoria no Supabase', {
           auditId,
