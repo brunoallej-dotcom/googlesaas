@@ -420,7 +420,7 @@ runbook §0). Vale também para levar só a Fase 6 à produção. As duas seguem
 |---|---|---|
 | S0 | Spec, ADR-0005, modelo de ameaças e plano | ✅ (PR #93) |
 | S1 | Contas e identidade | ✅ (PRs #94 e #95) |
-| S2 | Isolamento dos dados por conta | 🟡 S2a migração `006` (PR #96) e S2b repositório, rotas, fila e Worker em revisão; falta S2c (PDFs por conta e varredura final) |
+| S2 | Isolamento dos dados por conta | 🟡 em revisão: S2a migração `006` (PR #96), S2b repositório, rotas, fila e Worker (PR #97) e S2c PDFs por conta, varredura final e contrato das rotas |
 | S3 | Cotas de consumo | ⬜ |
 | S4 | Console do operador | ⬜ |
 | S5 | Experiência do cliente | ⬜ |

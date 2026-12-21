@@ -167,6 +167,13 @@ test('as rotas de cliente são uma lista fechada: todas usam requireTenant e nen
   assert.deepEqual(using('requireOperator').filter((file) => CUSTOMER_ROUTES.includes(file)), []);
 });
 
+test('o contrato (docs/api/openapi.yaml) descreve exatamente as rotas públicas e de cliente', () => {
+  const contract = fs.readFileSync(path.resolve(SRC, '../docs/api/openapi.yaml'), 'utf8');
+  const documented = [...contract.matchAll(/^ {2}(\/api\/\S+):$/gm)].map(([, route]) => route).sort();
+  const expected = [...PUBLIC_ROUTES, ...CUSTOMER_ROUTES].map((file) => `/${file.replace(/^app\/|\/route\.ts$/g, '').replace(/\[(\w+)\]/g, '{$1}')}`).sort();
+  assert.deepEqual(documented, expected);
+});
+
 test('desenvolvimento sem banco: o bypass local recebe um escopo fixo; com banco, a conta interna', async () => {
   const env = { ...SAAS_ENV, NODE_ENV: 'development', GMN_AUTH_DISABLED: 'true' };
   const local = new Request('http://localhost/api/x', { headers: { host: 'localhost' } });

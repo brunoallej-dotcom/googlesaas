@@ -845,7 +845,7 @@ Motivos:
 |---|---|---|---|---|---|
 | S0 | Fundação documental: spec, ADR-0005, modelo de ameaças, este plano, índices; `CLAUDE.md` e `NOTES.md` deixam de dizer "não é SaaS" | — | — | 1 PR, docs | ✅ aprovada em 21/12/2026 (PR #93) |
 | S1 | Contas e identidade: migração `005` (contas, membros, cotas, uso, RLS das tabelas novas) em `supabase/proposed/`, `TenantScope`, cookie `v2` com versão revogável, `requireTenant`, `requireOperator` só operador, login uniforme que aceita usuário de conta atrás do sinalizador, `GMN_SESSION_SECRET`, harness de teste com duas contas | S0 | S6 | 2 PRs, 3 a 5 h | ✅ 21/12/2026: S1a (#94, migração `005`, **não aplicada**) e S1b (#95) na `main` |
-| S2 | Isolamento dos dados: migração `006` (`organization_id` e chaves estrangeiras compostas), repositório exige `TenantScope`, cache em memória fora da leitura, rotas de cliente com `no-store`, PDFs por conta, trava e dedupe por conta, Worker que reconstrói o job do banco, teste de varredura (MT-11) | S1 | S3 (parte do banco) | 3 PRs (S2a migração `006`; S2b repositório, rotas, fila e Worker; S2c PDFs, varredura e fechamento), 6 a 10 h | 🟡 S2a em revisão (proposta e testada em banco descartável; não aplicada); S2b em revisão (MT-01, 02, 08, 09 e 20; MT-03, 04 e 05 nas rotas de cliente) |
+| S2 | Isolamento dos dados: migração `006` (`organization_id` e chaves estrangeiras compostas), repositório exige `TenantScope`, cache em memória fora da leitura, rotas de cliente com `no-store`, PDFs por conta, trava e dedupe por conta, Worker que reconstrói o job do banco, teste de varredura (MT-11) | S1 | S3 (parte do banco) | 3 PRs (S2a migração `006`; S2b repositório, rotas, fila e Worker; S2c PDFs, varredura e fechamento), 6 a 10 h | 🟡 S2a em revisão (proposta e testada em banco descartável; não aplicada); S2b em revisão (MT-01, 02, 08, 09 e 20; MT-03, 04 e 05 nas rotas de cliente); S2c em revisão (MT-11 e 21, contrato OpenAPI das rotas de cliente) |
 | S3 | Cotas com teto rígido: `usage_events`, `reserve_usage` atômica, `start_audit` (auditoria e reserva na mesma transação), reserva **antes de cada chamada paga** no Worker, liquidação e estorno, varredura de reservas órfãs, DataForSEO desligado no modo SaaS, limites por conta | S1; encaixa no enqueue da S2b | S2a | 3 PRs, 5 a 8 h | ⬜ |
 | S4 | Console do operador: criar conta e usuário, senha de uso único, limites, bloquear e desbloquear, consumo e alertas | S1 e S3 | S5 | 2 PRs, 3 a 5 h | ⬜ |
 | S5 | Experiência do cliente: `/api/me`, consumo na tela, troca de senha obrigatória, avisos de limite, menus do operador ocultos, aceite dos termos | S2 e S3 | S4 | 2 PRs, 3 a 4 h | ⬜ |
@@ -872,7 +872,7 @@ Ordem prática: S0 → S1 → {S2 ∥ S3} → {S4 ∥ S5} → S7, com a S6 em pa
 
 - **Escopo**: spec §5.1 (`006`), §5.3 (grupo "Cliente"), §5.5.
 - **Critérios de aceite**: MT-01, MT-02, MT-03, MT-08, MT-09, MT-11, MT-14 (`006`), MT-19, MT-20, MT-21.
-- **Testes**: `tests/saas-isolation-*.test.ts` (A×B por rota), `tests/saas-repository-sweep.test.ts`, `tests/saas-worker-tenant.test.ts`, `tests/saas-migration-006.test.ts`.
+- **Testes**: `tests/saas-isolation-*.test.ts` (A×B por rota, repositório e PDFs), `tests/saas-repository-sweep.test.ts`, `tests/saas-worker-tenant.test.ts`, `tests/saas-migration-006.test.ts`.
 - **Cuidado**: a migração `006` é sobre tabelas **com dados**: ensaiada só em cópia e no laboratório; contagens iguais antes e depois.
 - **Goal command**: `/goal npm test && npm run typecheck && npm run build, stop after 3 tries`
 
